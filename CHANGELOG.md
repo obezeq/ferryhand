@@ -7,17 +7,17 @@ The repository is tagged `vX.Y.Z`; each tool also has its own version, shown by 
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-12
+## [0.1.0] - 2026-12-13
 
 First release.
 
 ### Added
 
-- **`ferryhand` 1.0.0**, one entry point for every tool: `ferryhand <tool> [args]`, `ferryhand list` (alias `ls`), `ferryhand help [<tool>]` and `ferryhand --version`.
+- **`ferryhand` 0.1.0**, one entry point for every tool: `ferryhand <tool> [args]`, `ferryhand list` (alias `ls`), `ferryhand help [<tool>]` and `ferryhand --version`.
   - Lists the scripts next to it that carry a `# ferryhand-tool:` marker line, so it can share a folder such as `~/.local/bin` with other programs.
   - Runs any `ferryhand-<name>` executable on `PATH` as a plugin, like `git` and `kubectl`.
   - Suggests the closest names for a mistyped tool, and passes arguments, input, output and exit status through unchanged.
-- **`move-claude` 1.0.0** copies a Claude Code conversation from one account (config folder) to another, so you can continue it there with `--resume`.
+- **`move-claude` 0.1.0** copies a Claude Code conversation from one account (config folder) to another, so you can continue it there with `--resume`.
   - `move-claude <ID> <dest> [<source>]` copies a conversation, given by a unique ID prefix of 4 or more characters or by the path of its `.jsonl` file.
   - `move-claude` and `move-claude list [-n N]` list recent conversations across all accounts; `move-claude accounts` lists the accounts, sorted by name in byte order so the list is the same in every locale.
   - Finds accounts by their content: hidden folders in `$HOME`, `~/.config/*claude*`, `$CLAUDE_CONFIG_DIR`, and folders named by `CLAUDE_CONFIG_DIR=` aliases and one-line functions in common shell startup files. An account can be given by name, alias or path.
@@ -31,5 +31,5 @@ First release.
 - **CI** on Linux, macOS (including the stock Bash 3.2), Windows (Git Bash, PowerShell 7 and Windows PowerShell 5.1) and Bash 3.2 in Docker, with ShellCheck, PSScriptAnalyzer, actionlint and zizmor.
 - **Release workflow** that publishes source archives, a `SHA256SUMS` file and a signed build provenance attestation for every `vX.Y.Z` tag.
 
-[Unreleased]: https://github.com/obezeq/ferryhand/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/obezeq/ferryhand/releases/tag/v1.0.0
+[Unreleased]: https://github.com/obezeq/ferryhand/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/obezeq/ferryhand/releases/tag/v0.1.0

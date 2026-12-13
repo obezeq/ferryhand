@@ -24,7 +24,7 @@ body:
     attributes:
       label: Version
       description: Output of `<tool> --version`, for example `move-claude --version`. For setup.sh or setup.ps1, the release you downloaded or the commit you cloned (`git rev-parse --short HEAD`).
-      placeholder: move-claude 1.0.0
+      placeholder: move-claude 0.1.0
     validations:
       required: true
   - type: input

@@ -22,7 +22,7 @@ fi
 set -Eeuo pipefail
 shopt -s nullglob
 
-readonly VERSION="1.0.0"
+readonly VERSION="0.1.0"
 readonly PROG="ferryhand"
 readonly MARKER="# ferryhand-tool:"
 readonly MARKER_LINES=15 # the marker must be within a tool's first MARKER_LINES lines
