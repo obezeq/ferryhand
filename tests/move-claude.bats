@@ -708,6 +708,13 @@ load test_helper
   add_memory "$HOME/.claude" sub.md "sub memory" "$HOME/repo/sub"
   make_account "$HOME/.claude-e"
   run_tool "$ID1" claude-e
+  # Diagnostics, shown by bats only if an assertion below fails.
+  echo "--- tool output:"; printf '%s\n' "$output"
+  echo "--- git rev-parse in repo/sub:"
+  git -C "$HOME/repo/sub" rev-parse --show-toplevel --show-prefix --git-common-dir || true
+  echo "--- recorded cwd: $(native "$HOME/repo/sub")"
+  echo "--- source projects:"; ls "$HOME/.claude/projects"
+  echo "--- destination projects:"; ls "$HOME/.claude-e/projects"
   [ "$status" -eq 0 ]
   [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME/repo")/root.md")" = "root memory" ]
   [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME/repo/sub")/sub.md")" = "sub memory" ]
