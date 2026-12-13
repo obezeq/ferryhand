@@ -739,9 +739,13 @@ repo_roots() {
   } <<<"$out" || true
   [[ -n $top && -n $common ]] || return 0
   top=$(native_path "$top")
-  common=$(native_path "$common")
   gcwd=$(clean_path "$top/$prefix") # git's form of CWD
-  case $common in /* | [A-Za-z]:*) ;; *) common="$gcwd/$common" ;; esac # relative to CWD
+  # A relative common dir (e.g. ../.git from a subfolder) is relative to CWD: resolve it here.
+  # It must not go through cygpath first, which would resolve it against our own CWD.
+  case $common in
+    /* | [A-Za-z]:*) common=$(native_path "$common") ;;
+    *) common="$gcwd/$common" ;;
+  esac
   common=$(clean_path "$common")
   [[ ${common##*/} == .git ]] || return 0 # a bare or separate git dir: no root folder
   root=${common%/.git}
