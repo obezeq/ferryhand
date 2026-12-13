@@ -192,6 +192,8 @@ Project memory is merged file by file:
 - `MEMORY.md`, the memory index, is combined: the newer of the two files is kept, and the other file's entries for memory files it does not index yet are appended;
 - any other file that differs is replaced only if the source copy is newer.
 
+Nothing is ever deleted from the destination's memory. Project memory is shared by every conversation of that project in an account, so a file missing from the source may still matter to another conversation in the destination. The flip side: a memory file you deleted in one account is still there in the other account, and copying a conversation back does not remove it. Delete it in that account too.
+
 If the destination has a copy of the same conversation in a *different* project folder (which would confuse `--resume`), that copy is backed up and removed.
 
 Anything replaced or removed in the destination is backed up first (see [Safety](#safety)). The source account is never changed.
