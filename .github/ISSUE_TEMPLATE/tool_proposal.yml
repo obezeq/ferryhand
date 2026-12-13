@@ -1,0 +1,56 @@
+name: Tool proposal
+description: Propose a new tool for ferryhand
+labels: [new-tool]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ferryhand tools are single Bash scripts: no dependencies beyond standard Unix tools, no network, Bash 3.2 compatible, and they never delete user data. See [Adding a new tool](https://github.com/obezeq/ferryhand/blob/main/CONTRIBUTING.md#adding-a-new-tool).
+        A tool that needs more (another language, a runtime, the network) can still work with ferryhand as a [plugin](https://github.com/obezeq/ferryhand/blob/main/docs/ferryhand.md#writing-a-plugin): any `ferryhand-<name>` program on your PATH.
+  - type: input
+    id: agents
+    attributes:
+      label: Which agent or agents?
+      placeholder: Claude Code, Codex, Gemini CLI, Cursor...
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Who runs into it, and what do they do about it today?
+    validations:
+      required: true
+  - type: textarea
+    id: cli
+    attributes:
+      label: Proposed command line
+      description: Name (`<verb>-<agent>`, or `<verb>-agents` for a tool that works across agents), usage, and example commands with their output.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: What does it read and write?
+      description: Which files and folders, in which agent's data, and where they are on Linux, macOS and Windows.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety
+      description: Can it overwrite anything? How does it back up first, and when does it refuse to run (for example, while the agent has the data open)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Existing tools or workarounds
+      description: Does something already do this? Why is a ferryhand tool better than a plugin or a script of your own?
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I am willing to write it (script, Windows shim, tests and docs).

@@ -1,0 +1,444 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: no job needs more than read access to the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancel superseded runs on pull requests; let every push to main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Tools that are not GitHub Actions, pinned by version AND digest or commit.
+  # Dependabot does not see these: bump them by hand, digest included:
+  #   docker buildx imagetools inspect IMAGE:TAG --format '{{json .Manifest.Digest}}'
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  ZIZMOR_IMAGE: ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
+  BASH32_IMAGE: bash:3.2@sha256:c96e207d53f6a1cd1758e53319fb534940b0715547f0db50b498e36db743015a
+  BATS_VERSION: v1.14.0
+  BATS_COMMIT: eb7f42f8d608ac693d7a4b67474f6714ea68cfc5
+  PESTER_VERSION: 6.3.0
+  PSSCRIPTANALYZER_VERSION: 1.25.0
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # bin/* without an extension: the ferryhand dispatcher and every tool.
+      - name: ShellCheck (bin/*, setup.sh, tests/*.bash)
+        shell: bash
+        run: |
+          tools=()
+          for f in bin/*; do
+            [ -f "$f" ] || continue
+            case "${f##*/}" in *.*) ;; *) tools+=("$f") ;; esac
+          done
+          sc() { docker run --rm -v "$PWD:/mnt:ro" -w /mnt "$SHELLCHECK_IMAGE" "$@"; }
+          sc --version
+          sc --severity=style "${tools[@]}" setup.sh
+          shopt -s nullglob
+          helpers=(tests/*.bash)
+          if [ "${#helpers[@]}" -gt 0 ]; then
+            sc --severity=style -s bash "${helpers[@]}"
+          fi
+
+      - name: actionlint
+        shell: bash
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+
+      - name: zizmor (GitHub Actions security)
+        shell: bash
+        env:
+          # Read-only token for zizmor's online audits (impostor commits,
+          # known-vulnerable actions). Passed by name, never printed.
+          GH_TOKEN: ${{ github.token }}
+        run: docker run --rm -e GH_TOKEN -v "$PWD:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --format=github .
+
+      - name: Line endings (per .gitattributes), .cmd shims and PowerShell file encoding
+        shell: bash
+        run: |
+          status=0
+          # Each line of `git ls-files --eol` is: i/<index> w/<worktree> attr/<attributes> TAB path
+          while IFS=$'\t' read -r info path; do
+            read -r idx wt _ <<<"$info"
+            case "$idx" in i/-text | i/none | i/) continue ;; esac
+            if [ "$idx" != "i/lf" ]; then
+              echo "::error file=$path::stored in git with ${idx#i/} line endings; run: git add --renormalize ."
+              status=1
+              continue
+            fi
+            case "$info" in
+              *eol=crlf*) want="w/crlf" ;;
+              *) want="w/lf" ;;
+            esac
+            if [ "$wt" != "$want" ] && [ "$wt" != "w/none" ]; then
+              echo "::error file=$path::checked out with ${wt#w/} line endings, .gitattributes asks for ${want#w/}"
+              status=1
+            fi
+          done < <(git ls-files --eol)
+
+          # cmd.exe misreads batch files with LF-only line endings (labels and
+          # multi-line blocks break), so every .cmd must be checked out as CRLF.
+          while IFS= read -r -d '' f; do
+            case "$(git check-attr eol -- "$f")" in
+              *": eol: crlf") ;;
+              *)
+                echo "::error file=$f::.gitattributes must give this file eol=crlf"
+                status=1
+                ;;
+            esac
+          done < <(git ls-files -z -- '*.cmd')
+
+          # Every tool in bin/ (a file without an extension) needs its .cmd shim to
+          # run from PowerShell and cmd, and every shim needs its tool.
+          while IFS= read -r -d '' f; do
+            case "${f##*/}" in
+              *.cmd)
+                if ! git ls-files --error-unmatch -- "${f%.cmd}" >/dev/null 2>&1; then
+                  echo "::error file=$f::shim without a tool: ${f%.cmd} is not in the repository"
+                  status=1
+                fi
+                ;;
+              *.*) ;;
+              *)
+                if ! git ls-files --error-unmatch -- "$f.cmd" >/dev/null 2>&1; then
+                  echo "::error file=$f::tool without a Windows shim: add $f.cmd (see bin/move-claude.cmd)"
+                  status=1
+                fi
+                ;;
+            esac
+          done < <(git ls-files -z -- 'bin/*')
+
+          # Windows PowerShell 5.1 reads a script without a BOM as ANSI, which garbles
+          # non-ASCII text: PowerShell files must be pure ASCII or start with a UTF-8 BOM.
+          while IFS= read -r -d '' f; do
+            [ -f "$f" ] || continue
+            if [ "$(LC_ALL=C tr -d '\000-\177' <"$f" | wc -c)" -gt 0 ] &&
+              [ "$(head -c 3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
+              echo "::error file=$f::non-ASCII characters without a UTF-8 BOM (Windows PowerShell 5.1 would misread them)"
+              status=1
+            fi
+          done < <(git ls-files -z -- '*.ps1' '*.psm1' '*.psd1')
+          exit "$status"
+
+  lint-powershell:
+    name: lint (PSScriptAnalyzer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install PSScriptAnalyzer
+        run: |
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+          Install-PSResource -Name PSScriptAnalyzer -Version $env:PSSCRIPTANALYZER_VERSION -Repository PSGallery -Scope CurrentUser -TrustRepository -Quiet
+
+      - name: PSScriptAnalyzer (setup.ps1)
+        run: |
+          Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION
+          $results = @(Invoke-ScriptAnalyzer -Path ./setup.ps1 -Settings ./.github/linters/PSScriptAnalyzerSettings.psd1)
+          foreach ($r in $results) {
+            $level = switch ($r.Severity.ToString()) { 'Warning' { 'warning' } 'Information' { 'notice' } default { 'error' } }
+            $message = $r.Message -replace '\r?\n', ' '
+            Write-Host "::${level} file=setup.ps1,line=$($r.Line),col=$($r.Column),title=$($r.RuleName)::$message"
+          }
+          $blocking = @($results | Where-Object { $_.Severity.ToString() -ne 'Information' })
+          Write-Host "PSScriptAnalyzer: $($results.Count) finding(s), $($blocking.Count) blocking (Warning or worse)"
+          if ($blocking.Count -gt 0) { exit 1 }
+
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install bats-core (pinned commit)
+        run: |
+          # core.autocrlf=false: bats-core does not force LF on all of its scripts,
+          # and a CRLF checkout (the Windows default) would break them.
+          git -c core.autocrlf=false -c advice.detachedHead=false clone --quiet --depth 1 \
+            --branch "$BATS_VERSION" https://github.com/bats-core/bats-core.git "$RUNNER_TEMP/bats"
+          actual="$(git -C "$RUNNER_TEMP/bats" rev-parse HEAD)"
+          if [ "$actual" != "$BATS_COMMIT" ]; then
+            echo "::error::bats-core $BATS_VERSION resolved to $actual, expected $BATS_COMMIT"
+            exit 1
+          fi
+          echo "$RUNNER_TEMP/bats/bin" >>"$GITHUB_PATH"
+
+      - name: Run tests
+        run: |
+          bash --version | head -n 1
+          bats --version
+          bats tests/
+
+      - name: Install, run and uninstall via setup.sh
+        run: |
+          # --no-modify-path: setup.sh must not touch any shell startup file.
+          # A throwaway HOME (with ZDOTDIR and XDG_CONFIG_HOME inside it) keeps
+          # the step harmless outside CI too, and shows that nothing was written.
+          export HOME="$RUNNER_TEMP/home"
+          export ZDOTDIR="$HOME" XDG_CONFIG_HOME="$HOME/.config"
+          mkdir -p "$HOME"
+          ./setup.sh --prefix "$RUNNER_TEMP/bin" --no-modify-path
+          if [ -n "$(ls -A "$HOME")" ]; then
+            echo "::error::setup.sh --no-modify-path wrote to HOME:"
+            ls -lA "$HOME"
+            exit 1
+          fi
+          ./setup.sh --prefix "$RUNNER_TEMP/bin" --list
+          "$RUNNER_TEMP/bin/move-claude" --version
+          "$RUNNER_TEMP/bin/ferryhand" --version
+          # The installed dispatcher finds the tools installed next to it.
+          "$RUNNER_TEMP/bin/ferryhand" list | tee "$RUNNER_TEMP/list.txt"
+          if ! grep -q '^  move-claude ' "$RUNNER_TEMP/list.txt"; then
+            echo "::error::the installed 'ferryhand list' does not show move-claude"
+            exit 1
+          fi
+          "$RUNNER_TEMP/bin/ferryhand" move-claude --version
+          ./setup.sh --prefix "$RUNNER_TEMP/bin" --uninstall
+          for name in move-claude ferryhand; do
+            if [ -e "$RUNNER_TEMP/bin/$name" ]; then
+              echo "::error::setup.sh --uninstall left $RUNNER_TEMP/bin/$name behind"
+              exit 1
+            fi
+          done
+
+      - name: Tests under stock /bin/bash 3.2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash --version | head -n 1
+          for f in bin/*; do case "$f" in *.*) ;; *) /bin/bash -n "$f" ;; esac; done
+          /bin/bash -n setup.sh
+          MOVE_CLAUDE_BASH=/bin/bash bats tests/
+
+  bash32-linux:
+    name: test (bash 3.2, ${{ matrix.tools }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # gnu: GNU coreutils, findutils, grep, sed, gawk and diffutils.
+        # busybox: only git is added, so sed, grep, find, awk... are BusyBox's.
+        tools: [gnu, busybox]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch bats-core (pinned commit)
+        shell: bash
+        run: |
+          git -c advice.detachedHead=false clone --quiet --depth 1 \
+            --branch "$BATS_VERSION" https://github.com/bats-core/bats-core.git "$RUNNER_TEMP/bats"
+          actual="$(git -C "$RUNNER_TEMP/bats" rev-parse HEAD)"
+          if [ "$actual" != "$BATS_COMMIT" ]; then
+            echo "::error::bats-core $BATS_VERSION resolved to $actual, expected $BATS_COMMIT"
+            exit 1
+          fi
+
+      - name: Run tests under bash 3.2 (${{ matrix.tools }} tools)
+        shell: bash
+        env:
+          TOOLS: ${{ matrix.tools }}
+        run: |
+          docker run --rm -e TOOLS -v "$PWD:/w" -v "$RUNNER_TEMP/bats:/opt/bats:ro" -w /w "$BASH32_IMAGE" sh -euc '
+            case "$TOOLS" in
+              gnu) apk add --no-cache git coreutils findutils grep sed gawk diffutils >/dev/null ;;
+              busybox) apk add --no-cache git >/dev/null ;;
+              *) echo "unknown tools: $TOOLS" >&2; exit 2 ;;
+            esac
+            # Show, and check, which implementation each tool resolves to.
+            for t in sed grep find awk sort diff; do
+              impl="$(readlink -f "$(command -v "$t")")"
+              echo "$t -> $impl"
+              case "$TOOLS:$t:$impl" in
+                busybox:*:/bin/busybox) ;;
+                busybox:*)
+                  echo "::error::$t is not BusyBox ($impl)"
+                  exit 1
+                  ;;
+                gnu:*:/bin/busybox)
+                  echo "::error::$t is still BusyBox"
+                  exit 1
+                  ;;
+              esac
+            done
+            /usr/local/bin/bash --version | head -n 1
+            MOVE_CLAUDE_BASH=/usr/local/bin/bash /opt/bats/bin/bats tests/
+          '
+
+  windows-installer:
+    name: setup.ps1 (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # pwsh = PowerShell 7+, powershell = Windows PowerShell 5.1.
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: PowerShell version
+        run: $PSVersionTable | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+
+      - name: Dry run (-WhatIf) changes nothing
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bin'
+          .\setup.ps1 -Prefix $bin -Yes -NoModifyPath -WhatIf
+          if ($LASTEXITCODE) { throw "setup.ps1 -WhatIf exited with $LASTEXITCODE" }
+          if (Test-Path -LiteralPath (Join-Path $bin 'move-claude.cmd')) { throw '-WhatIf installed files' }
+
+      - name: Install with setup.ps1
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bin'
+          $userPathBefore = [Environment]::GetEnvironmentVariable('Path', 'User')
+          .\setup.ps1 -Prefix $bin -Yes -NoModifyPath
+          if ($LASTEXITCODE) { throw "setup.ps1 exited with $LASTEXITCODE" }
+          foreach ($tool in 'ferryhand', 'move-claude') {
+            foreach ($name in $tool, "$tool.cmd") {
+              if (-not (Test-Path -LiteralPath (Join-Path $bin $name) -PathType Leaf)) { throw "$name is missing from $bin" }
+            }
+            if ([IO.File]::ReadAllText((Join-Path $bin $tool)).Contains("`r")) {
+              throw "the installed $tool has CR characters (Git Bash needs LF)"
+            }
+          }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $userPathBefore) {
+            throw '-NoModifyPath changed the user PATH'
+          }
+
+      - name: Run the .cmd shims from PowerShell
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bin'
+          # Call right after the command: checks its exit code and its output.
+          function Assert-Output([string] $Label, [string] $Out, [string] $Pattern) {
+            if ($LASTEXITCODE -ne 0) { throw "$Label exited with $LASTEXITCODE" }
+            Write-Host "${Label}:`n$Out"
+            if ($Out -notmatch $Pattern) { throw "unexpected output from ${Label}: $Out" }
+          }
+          $listed = '(?m)^\s*move-claude\s'
+          foreach ($tool in 'move-claude', 'ferryhand') {
+            $out = (& (Join-Path $bin "$tool.cmd") --version | Out-String).Trim()
+            Assert-Output "$tool.cmd --version" $out ('^' + $tool + ' \d+\.\d+\.\d+$')
+          }
+          $out = (& (Join-Path $bin 'ferryhand.cmd') list | Out-String).Trim()
+          Assert-Output 'ferryhand.cmd list' $out $listed
+          # As a user types it, with the prefix on PATH (found through PATHEXT).
+          $env:Path = "$bin;$env:Path"
+          $out = (move-claude --version | Out-String).Trim()
+          Assert-Output 'move-claude --version' $out '^move-claude \d+\.\d+\.\d+$'
+          $out = (ferryhand --version | Out-String).Trim()
+          Assert-Output 'ferryhand --version' $out '^ferryhand \d+\.\d+\.\d+$'
+          $out = (ferryhand list | Out-String).Trim()
+          Assert-Output 'ferryhand list' $out $listed
+          $out = (ferryhand move-claude --version | Out-String).Trim()
+          Assert-Output 'ferryhand move-claude --version' $out '^move-claude \d+\.\d+\.\d+$'
+
+      - name: Run the .cmd shims from cmd
+        # cmd is the point of this step: the shims must work from a cmd prompt.
+        # The script only uses fixed paths and %RUNNER_TEMP%, no workflow inputs.
+        shell: cmd # zizmor: ignore[misfeature]
+        run: |
+          call "%RUNNER_TEMP%\bin\move-claude.cmd" --version > "%RUNNER_TEMP%\version.txt"
+          if errorlevel 1 exit /b 1
+          type "%RUNNER_TEMP%\version.txt"
+          findstr /B /R /C:"move-claude [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" "%RUNNER_TEMP%\version.txt" >nul
+          if errorlevel 1 exit /b 1
+          call "%RUNNER_TEMP%\bin\ferryhand.cmd" --version > "%RUNNER_TEMP%\version.txt"
+          if errorlevel 1 exit /b 1
+          type "%RUNNER_TEMP%\version.txt"
+          findstr /B /R /C:"ferryhand [0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*" "%RUNNER_TEMP%\version.txt" >nul
+          if errorlevel 1 exit /b 1
+          call "%RUNNER_TEMP%\bin\ferryhand.cmd" list > "%RUNNER_TEMP%\list.txt"
+          if errorlevel 1 exit /b 1
+          type "%RUNNER_TEMP%\list.txt"
+          findstr /L /C:" move-claude " "%RUNNER_TEMP%\list.txt" >nul
+          if errorlevel 1 exit /b 1
+          set "PATH=%RUNNER_TEMP%\bin;%PATH%"
+          call move-claude --version
+          if errorlevel 1 exit /b 1
+          call ferryhand --version
+          if errorlevel 1 exit /b 1
+          call ferryhand list
+          if errorlevel 1 exit /b 1
+
+      - name: Uninstall with setup.ps1
+        run: |
+          $bin = Join-Path $env:RUNNER_TEMP 'bin'
+          .\setup.ps1 -Prefix $bin -Uninstall -Yes -NoModifyPath
+          if ($LASTEXITCODE) { throw "setup.ps1 -Uninstall exited with $LASTEXITCODE" }
+          foreach ($name in 'ferryhand', 'ferryhand.cmd', 'move-claude', 'move-claude.cmd') {
+            if (Test-Path -LiteralPath (Join-Path $bin $name)) { throw "$name is still in $bin" }
+          }
+
+      - name: Install Pester
+        run: |
+          if (Get-Command Install-PSResource -ErrorAction SilentlyContinue) {
+            Install-PSResource -Name Pester -Version $env:PESTER_VERSION -Repository PSGallery -Scope CurrentUser -TrustRepository -Quiet
+          } else {
+            Install-Module -Name Pester -RequiredVersion $env:PESTER_VERSION -Repository PSGallery -Scope CurrentUser -Force -SkipPublisherCheck -AllowClobber
+          }
+
+      - name: Pester (tests/setup.Tests.ps1)
+        run: |
+          Import-Module Pester -RequiredVersion $env:PESTER_VERSION
+          $config = New-PesterConfiguration
+          $config.Run.Path = 'tests/setup.Tests.ps1'
+          $config.Run.Exit = $true
+          $config.Output.Verbosity = 'Detailed'
+          Invoke-Pester -Configuration $config
+
+  # One stable status to mark as required in branch protection or a ruleset.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [lint, lint-powershell, test, bash32-linux, windows-installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that every job passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then
+              echo "::error::a required job ended with '$r'"
+              exit 1
+            fi
+          done

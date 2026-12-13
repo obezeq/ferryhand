@@ -1,0 +1,23 @@
+# Keeps the SHA-pinned GitHub Actions in .github/workflows/ up to date.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# Dependabot does not track the Docker images, bats-core, Pester and
+# PSScriptAnalyzer versions pinned in the `env:` block of ci.yml; bump those by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # Wait a week after a release before proposing it, so a compromised or
+    # broken release has time to be noticed and pulled first.
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+      include: scope
+    open-pull-requests-limit: 5

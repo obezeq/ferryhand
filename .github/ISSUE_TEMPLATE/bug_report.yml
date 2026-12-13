@@ -1,0 +1,84 @@
+name: Bug report
+description: A tool or installer does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please search the [existing issues](https://github.com/obezeq/ferryhand/issues) first.
+        Security problems go to [private vulnerability reporting](https://github.com/obezeq/ferryhand/security/advisories/new), not here.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options:
+        - ferryhand (the dispatcher - list, help, running a tool or plugin)
+        - move-claude
+        - setup.sh (installer for Linux, macOS, WSL, Git Bash)
+        - setup.ps1 (installer for Windows PowerShell)
+        - other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `<tool> --version`, for example `move-claude --version`. For setup.sh or setup.ps1, the release you downloaded or the commit you cloned (`git rev-parse --short HEAD`).
+      placeholder: move-claude 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04 / macOS 15.2 / Windows 11 (Git Bash) / Windows 11 (PowerShell 7.5) / WSL2 Debian
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell versions
+      description: First line of `bash --version` (on Windows, run it in Git Bash). For setup.ps1, also the output of `$PSVersionTable.PSVersion`.
+      placeholder: GNU bash, version 3.2.57(1)-release (arm64-apple-darwin24)
+    validations:
+      required: true
+  - type: input
+    id: install
+    attributes:
+      label: How did you install ferryhand?
+      placeholder: ./setup.sh / ./setup.sh --prefix ~/bin / .\setup.ps1 / running bin/move-claude from a clone
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command you ran
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Full output
+      description: Everything the command printed, errors included.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: For example, how your accounts or aliases are set up, or whether it worked before.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I removed anything private from this report (conversation text, tokens, paths I do not want to share).
+          required: true

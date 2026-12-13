@@ -1,0 +1,51 @@
+name: Feature request
+description: Suggest an improvement to an existing tool or installer
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a brand new tool, use the [tool proposal form](https://github.com/obezeq/ferryhand/issues/new?template=tool_proposal.yml) instead.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Tool
+      options:
+        - ferryhand (the dispatcher - list, help, running a tool or plugin)
+        - move-claude
+        - setup.sh (installer for Linux, macOS, WSL, Git Bash)
+        - setup.ps1 (installer for Windows PowerShell)
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the situation, not the solution yet. For example, "I keep three accounts and cannot tell which one holds a conversation".
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work? Include example commands and the output you would expect.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today, or other ways to solve it.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platforms
+      multiple: true
+      options:
+        - All platforms
+        - Linux
+        - macOS
+        - Windows (Git Bash)
+        - Windows (PowerShell / cmd)
+        - WSL

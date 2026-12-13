@@ -1,0 +1,937 @@
+#!/usr/bin/env bash
+#
+# ferryhand-tool: Copy a Claude Code conversation to another account, so you can --resume it there
+# move-claude - copy a Claude Code conversation from one account (config folder) to another,
+# so you can continue it with `--resume` under a different account.
+#
+# https://github.com/obezeq/ferryhand - MIT License - not affiliated with Anthropic.
+#
+# Portable by design: Bash >= 3.2 (macOS stock bash), GNU / BSD / BusyBox userlands,
+# Git Bash and Cygwin on Windows. Run `move-claude --help` for usage.
+
+set -Eeuo pipefail
+shopt -s nullglob
+unset CDPATH # a CDPATH would make `cd` resolve relative paths elsewhere and print them
+umask 077 # everything we create (accounts, backups, temp files) is private
+
+readonly VERSION="1.0.0"
+readonly PROG="move-claude"
+
+BACKUP_ROOT="" # set in main(), once HOME is known to be valid
+FORCE=0
+ASSUME_YES=0
+LIST_LIMIT=15
+WORKDIR=""
+
+# ----------------------------------------------------------------------------- output
+
+usage() {
+  cat <<EOF
+$PROG $VERSION - copy a Claude Code conversation to another account.
+
+Usage:
+  $PROG                          list recent conversations across all accounts
+  $PROG list [-n N]              list the N most recent conversations (default $LIST_LIMIT)
+  $PROG accounts                 list the Claude Code accounts found on this machine
+  $PROG <ID> <dest> [<source>]   copy conversation <ID> into account <dest>
+
+Arguments:
+  <ID>        session ID; a unique prefix of 4+ characters is enough (e.g. 0322d61e),
+              or the path to the conversation's .jsonl file
+  <dest>      account to copy into, <source> account to copy from (default: the newest
+              copy in any other account). An account is given as the name shown by
+              '$PROG accounts' (claude, claude-e, cc-work...), a shell alias that sets
+              CLAUDE_CONFIG_DIR, or the path to its folder.
+
+Options:
+  -f, --force     copy even if the conversation is open, or newer in the destination
+  -y, --yes       create the destination account without asking if it does not exist
+  -n, --limit N   how many conversations '$PROG list' shows
+  -h, --help      show this help
+  -V, --version   show the version
+
+Environment:
+  MOVE_CLAUDE_BACKUP_DIR   where overwritten files are backed up
+                           (default ~/.local/state/ferryhand/move-claude/backups)
+
+Nothing is ever deleted from the source. Anything overwritten in the destination is
+backed up first. See https://github.com/obezeq/ferryhand for details.
+EOF
+}
+
+die() {
+  printf '%s: error: %s\n' "$PROG" "$*" >&2
+  exit 1
+}
+usage_error() {
+  printf "%s: %s\nTry '%s --help'.\n" "$PROG" "$*" "$PROG" >&2
+  exit 2
+}
+warn() { printf '%s: warning: %s\n' "$PROG" "$*" >&2; }
+
+cleanup() {
+  if [[ -n $WORKDIR && -d $WORKDIR ]]; then rm -rf -- "$WORKDIR"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ----------------------------------------------------------------------------- platform
+
+case "$(uname -s 2>/dev/null || echo unknown)" in
+  MINGW* | MSYS* | CYGWIN*) IS_WINDOWS=1 ;;
+  *) IS_WINDOWS=0 ;;
+esac
+
+# "EPOCH PATH" for each file: GNU / BusyBox stat use -c, BSD / macOS stat uses -f.
+if stat -c '%Y' / >/dev/null 2>&1; then
+  STAT_MTIME=(stat -c '%Y %n')
+else
+  STAT_MTIME=(stat -f '%m %N')
+fi
+
+fmt_epoch() { # epoch seconds -> "YYYY-MM-DD HH:MM" (GNU date -d, BSD date -r)
+  date -d "@$1" '+%Y-%m-%d %H:%M' 2>/dev/null ||
+    date -r "$1" '+%Y-%m-%d %H:%M' 2>/dev/null ||
+    printf '%s\n' "$1"
+}
+
+count_lines() { wc -l <"$1" | tr -d ' '; }
+
+plural() { # plural N WORD [PLURAL]: "1 file", "2 files" (PLURAL defaults to WORDs)
+  if (($1 == 1)); then printf '%s %s\n' "$1" "$2"; else printf '%s %s\n' "$1" "${3:-${2}s}"; fi
+}
+
+# Path as Claude Code records it: native C:/... form on Windows, unchanged elsewhere.
+native_path() {
+  if ((IS_WINDOWS)) && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# Path usable by this shell's file tools (/c/... on Windows, unchanged elsewhere).
+posix_path() {
+  if ((IS_WINDOWS)) && command -v cygpath >/dev/null 2>&1; then
+    cygpath -u -- "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
+# Physical absolute path of an existing folder (symlinks resolved, so one folder = one account).
+abs_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
+
+# ~, ~/x, $HOME/x and ${HOME}/x -> absolute; trailing slash removed.
+# shellcheck disable=SC2016,SC2088 # the quoted ~ and $HOME are literal patterns on purpose
+expand_home() {
+  local p=$1
+  case $p in
+    '~') p=$HOME ;;
+    '~/'*) p="$HOME/${p#'~/'}" ;;
+  esac
+  p=${p//'${HOME}'/"$HOME"}
+  p=${p//'$HOME'/"$HOME"}
+  [[ $p == / ]] || p=${p%/}
+  printf '%s\n' "$p"
+}
+
+# Same transformation Claude Code applies to a project path to name its folder.
+project_dirname() { printf '%s' "$1" | sed 's/[^a-zA-Z0-9]/-/g'; }
+
+contains() { # contains NEEDLE [ITEMS...]
+  local needle=$1 item
+  shift
+  for item in "$@"; do
+    if [[ $item == "$needle" ]]; then return 0; fi
+  done
+  return 1
+}
+
+# ----------------------------------------------------------------------------- aliases
+# Shell aliases / one-line functions that open an account, e.g.
+#   alias claude-e='CLAUDE_CONFIG_DIR="$HOME/.claude-e" claude'
+#   cc-work() { CLAUDE_CONFIG_DIR=~/.cc-work claude "$@"; }
+# Parallel arrays because Bash 3.2 has no associative arrays.
+
+ALIAS_NAMES=()
+ALIAS_DIRS=()
+
+load_aliases() {
+  local rc name rest dir tab=$'\t' abs
+  local re_dq='CLAUDE_CONFIG_DIR="([^"]*)"'
+  local re_sq="CLAUDE_CONFIG_DIR='([^']*)'"
+  local re_bare='CLAUDE_CONFIG_DIR=([^"'"'"'[:space:];]+)'
+  for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.bash_aliases" "$HOME/.zsh_aliases" \
+    "$HOME/.aliases" "$HOME/.profile" "$HOME/.bash_profile" "$HOME/.zprofile"; do
+    [[ -f $rc ]] || continue
+    while IFS=$tab read -r name rest; do
+      rest=${rest//\\\"/\"} # alias x="CLAUDE_CONFIG_DIR=\"...\" claude"
+      if [[ $rest =~ $re_dq || $rest =~ $re_sq || $rest =~ $re_bare ]]; then
+        dir=${BASH_REMATCH[1]}
+      else
+        continue
+      fi
+      [[ -n $name && -n $dir ]] || continue
+      if contains "$name" ${ALIAS_NAMES[@]+"${ALIAS_NAMES[@]}"}; then continue; fi
+      dir=$(expand_home "$dir")
+      if abs=$(abs_dir "$(posix_path "$dir")"); then dir=$abs; fi
+      ALIAS_NAMES+=("$name")
+      ALIAS_DIRS+=("$dir")
+    done < <(sed -nE \
+      -e "s/^[[:space:]]*alias[[:space:]]+([A-Za-z0-9_.-]+)=(.*CLAUDE_CONFIG_DIR=.*)/\\1${tab}\\2/p" \
+      -e "s/^[[:space:]]*(function[[:space:]]+)?([A-Za-z0-9_.-]+)[[:space:]]*\\(\\)(.*CLAUDE_CONFIG_DIR=.*)/\\2${tab}\\3/p" \
+      "$rc" 2>/dev/null || true)
+  done
+}
+
+alias_dir_of() { # alias name -> folder
+  local i
+  for ((i = 0; i < ${#ALIAS_NAMES[@]}; i++)); do
+    if [[ ${ALIAS_NAMES[i]} == "$1" ]]; then
+      printf '%s\n' "${ALIAS_DIRS[i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+alias_of_dir() { # folder -> first alias that opens it
+  local i
+  for ((i = 0; i < ${#ALIAS_DIRS[@]}; i++)); do
+    if [[ ${ALIAS_DIRS[i]} == "$1" ]]; then
+      printf '%s\n' "${ALIAS_NAMES[i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ----------------------------------------------------------------------------- accounts
+
+# Files only Claude Code leaves in its config folder.
+has_claude_marker() {
+  [[ -f $1/history.jsonl || -f $1/.claude.json || -f $1/.credentials.json ||
+    -d $1/file-history || -d $1/sessions || -d $1/shell-snapshots ]]
+}
+
+# An account = a folder holding Claude Code data. Recognised by content, never by name.
+is_account() {
+  local f
+  [[ -d $1/projects ]] || return 1
+  if has_claude_marker "$1"; then return 0; fi
+  for f in "$1"/projects/*/*-*-*-*-*.jsonl; do return 0; done
+  return 1
+}
+
+# Usable as a destination: an account, or a folder Claude Code has already set up.
+is_claude_dir() {
+  is_account "$1" || has_claude_marker "$1" || [[ $1 == "$HOME/.claude" ]]
+}
+
+is_empty_dir() {
+  local f
+  for f in "$1"/* "$1"/.[!.]* "$1"/..?*; do return 1; done
+  return 0
+}
+
+ACCOUNTS=()
+
+load_accounts() {
+  local d abs
+  ACCOUNTS=()
+  for d in "$HOME"/.*/ "$HOME"/.config/*claude*/ ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR"} \
+    ${ALIAS_DIRS[@]+"${ALIAS_DIRS[@]}"}; do
+    d=${d%/}
+    case ${d##*/} in . | ..) continue ;; esac
+    abs=$(abs_dir "$(posix_path "$d")") || continue
+    if contains "$abs" ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; then continue; fi
+    if is_account "$abs"; then ACCOUNTS+=("$abs"); fi
+  done
+  sort_accounts
+}
+
+# Order ACCOUNTS by display name, byte by byte (LC_ALL=C), so every list of accounts comes
+# out in the same order on every machine, whatever the folder scan order or the locale.
+sort_accounts() {
+  local i key line tab=$'\t' nl=$'\n'
+  local -a sorted=()
+  ((${#ACCOUNTS[@]} > 1)) || return 0
+  while IFS= read -r line; do
+    sorted+=("${ACCOUNTS[${line##*"$tab"}]}")
+  done < <(
+    for ((i = 0; i < ${#ACCOUNTS[@]}; i++)); do
+      key=$(display_name "${ACCOUNTS[i]}")
+      key=${key//"$tab"/ }
+      key=${key//"$nl"/ }
+      printf '%s\t%s\n' "$key" "$i"
+    done | LC_ALL=C sort
+  )
+  ((${#sorted[@]} == ${#ACCOUNTS[@]})) || return 0 # never drop an account
+  ACCOUNTS=("${sorted[@]}")
+}
+
+# Short name: shown in lists and accepted back as <dest>/<source>.
+# shellcheck disable=SC2088 # "~/" is printed literally
+display_name() {
+  local d=$1 a
+  if [[ $d == "$HOME/.claude" ]]; then
+    echo claude
+  elif a=$(alias_of_dir "$d"); then
+    printf '%s\n' "$a"
+  else
+    case $d in
+      "$HOME"/.*/*) printf '~/%s\n' "${d#"$HOME"/}" ;;
+      "$HOME"/.*) printf '%s\n' "${d#"$HOME"/.}" ;;
+      *) printf '%s\n' "$d" ;;
+    esac
+  fi
+}
+
+# Command that opens Claude Code with this account.
+# shellcheck disable=SC2016 # "$HOME" is printed literally for the user to paste
+open_cmd() {
+  local d=$1 a
+  if [[ $d == "$HOME/.claude" ]]; then
+    echo claude
+  elif a=$(alias_of_dir "$d"); then
+    printf '%s\n' "$a"
+  else
+    case $d in
+      "$HOME"/*) printf 'CLAUDE_CONFIG_DIR="$HOME/%s" claude\n' "${d#"$HOME"/}" ;;
+      *) printf 'CLAUDE_CONFIG_DIR="%s" claude\n' "$d" ;;
+    esac
+  fi
+}
+
+# shellcheck disable=SC2088 # "~" is printed literally
+tilde() { # /home/me/x -> ~/x (display only)
+  case $1 in
+    "$HOME" | "$HOME"/*) printf '~%s\n' "${1#"$HOME"}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Account argument -> folder path (which may not exist yet).
+resolve_account() {
+  local x d
+  x=$(expand_home "$1")
+  case $x in
+    claude | .claude | default)
+      printf '%s\n' "$HOME/.claude"
+      return
+      ;;
+    */* | *\\* | [A-Za-z]:*)
+      posix_path "$x"
+      return
+      ;;
+  esac
+  if d=$(alias_dir_of "$x"); then
+    printf '%s\n' "$d"
+    return
+  fi
+  x=${x#.}
+  if [[ -d $HOME/.$x ]]; then
+    printf '%s\n' "$HOME/.$x"
+  elif [[ -d $HOME/.claude-$x ]]; then # shorthand: "e" -> ~/.claude-e
+    printf '%s\n' "$HOME/.claude-$x"
+  else
+    printf '%s\n' "$HOME/.$x"
+  fi
+}
+
+# ----------------------------------------------------------------------------- sessions
+
+session_cwd() { # first "cwd" recorded in a transcript, JSON backslashes decoded
+  local cwd
+  cwd=$(grep -o -m1 '"cwd":"[^"]*"' "$1" 2>/dev/null | head -n1 | sed 's/^"cwd":"//; s/"$//; s/\\\\/\\/g') || true
+  printf '%s\n' "$cwd"
+}
+
+pid_is_claude() {
+  local pid=$1 cmd=""
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  if ((IS_WINDOWS)); then
+    # Claude Code records native Windows PIDs, which `kill -0` cannot see.
+    command -v tasklist >/dev/null 2>&1 || return 1
+    cmd=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' tasklist /FO CSV /NH /FI "PID eq $pid" 2>/dev/null) || return 1
+    case $cmd in *"\"$pid\""*) ;; *) return 1 ;; esac
+    cmd=$(printf '%s' "$cmd" | tr '[:upper:]' '[:lower:]')
+    case $cmd in *claude* | *node*) return 0 ;; esac
+    return 1
+  fi
+  # kill -0 fails with EPERM for another user's process, which is still alive.
+  kill -0 "$pid" 2>/dev/null || [[ -d /proc/$pid ]] || ps -p "$pid" >/dev/null 2>&1 || return 1
+  if [[ -r /proc/$pid/cmdline ]]; then
+    cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || cmd=""
+  else
+    cmd=$(ps -p "$pid" -o command= 2>/dev/null) || cmd=""
+  fi
+  [[ -n $cmd ]] || return 0 # alive but not inspectable: assume it is Claude Code
+  case $cmd in *claude*) return 0 ;; esac
+  return 1
+}
+
+# Is a running Claude Code holding session $2 open in account $1?
+is_open() {
+  local s pid
+  for s in "$1"/sessions/*.json; do
+    grep -q "\"sessionId\": *\"$2\"" "$s" 2>/dev/null || continue
+    pid=$(grep -o '"pid": *[0-9]*' "$s" | grep -o '[0-9]*$' | head -n1) || pid=""
+    if [[ -n $pid ]] && pid_is_claude "$pid"; then return 0; fi
+  done
+  return 1
+}
+
+is_transcript() { # skip "<id>.orphaned-*" leftovers
+  case ${1##*/} in *.orphaned-*) return 1 ;; esac
+  return 0
+}
+
+# ----------------------------------------------------------------------------- list
+
+cmd_list() {
+  local acc t f id when cwd last mark older name also_raw a
+  local -a also
+  load_accounts
+  ((${#ACCOUNTS[@]})) || die "no Claude Code accounts found under $HOME"
+  echo "Recent conversations (newest first):"
+  echo
+  # One line per conversation ID (its newest copy); older copies listed in field 4.
+  while IFS=$'\t' read -r t f also_raw; do
+    acc=${f%/projects/*}
+    id=${f##*/}
+    id=${id%.jsonl}
+    when=$(fmt_epoch "$t")
+    cwd=$(session_cwd "$f")
+    [[ -z $cwd ]] || cwd=$(tilde "$(posix_path "$cwd")")
+    last=$(grep -o '"lastPrompt":"[^"]*' "$f" 2>/dev/null | tail -n1 | cut -c15- | cut -c1-60) || last=""
+    mark=""
+    if is_open "$acc" "$id"; then mark="  [OPEN]"; fi
+    older=""
+    if [[ -n $also_raw ]]; then
+      IFS=$'\036' read -r -a also <<<"$also_raw"
+      for a in "${also[@]}"; do older="$older $(display_name "$a")"; done
+      older="  (older copy in:$older)"
+    fi
+    name=$(display_name "$acc")
+    printf '%s  %-14s %s%s\n' "$when" "$name" "$id" "$mark"
+    printf '                  %s%s%s\n' "${cwd:-?}" "${last:+ · \"$last\"}" "$older"
+  done < <(
+    for acc in "${ACCOUNTS[@]}"; do
+      find "$acc/projects" -mindepth 2 -maxdepth 2 -type f -name '*.jsonl' ! -name '*.orphaned-*' \
+        -exec "${STAT_MTIME[@]}" {} + 2>/dev/null || true
+    done | sort -rn | awk -v limit="$LIST_LIMIT" -v sep="$(printf '\036')" '
+      {
+        sp = index($0, " "); t = substr($0, 1, sp - 1); path = substr($0, sp + 1)
+        id = path; sub(/^.*\//, "", id); sub(/\.jsonl$/, "", id)
+        acc = path; sub(/\/projects\/[^\/]*\/[^\/]*$/, "", acc)
+        if (id in first) {
+          if (index(sep also[id] sep, sep acc sep) == 0 && acc != firstacc[id])
+            also[id] = (also[id] == "" ? acc : also[id] sep acc)
+          next
+        }
+        first[id] = t "\t" path; firstacc[id] = acc; order[++n] = id
+      }
+      END { for (i = 1; i <= n && i <= limit; i++) print first[order[i]] "\t" also[order[i]] }'
+  )
+  echo
+  echo "Next to each conversation is the account holding its newest copy."
+  echo "Copy one with:  $PROG <ID> <account>    (e.g. $PROG 0322d61e claude-e)"
+}
+
+cmd_accounts() {
+  local acc n f
+  load_accounts
+  ((${#ACCOUNTS[@]})) || die "no Claude Code accounts found under $HOME"
+  printf '%-16s %-28s %6s  %s\n' "ACCOUNT" "FOLDER" "CONVS" "OPEN WITH"
+  for acc in "${ACCOUNTS[@]}"; do
+    n=0
+    for f in "$acc"/projects/*/*.jsonl; do
+      if is_transcript "$f"; then n=$((n + 1)); fi
+    done
+    printf '%-16s %-28s %6s  %s\n' "$(display_name "$acc")" "$(tilde "$acc")" "$n" "$(open_cmd "$acc")"
+  done
+}
+
+# ----------------------------------------------------------------------------- move
+
+confirm() { # confirm QUESTION -> 0 on yes; always "no" without a terminal
+  local reply
+  [[ -t 0 ]] || return 1
+  printf '%s [y/N] ' "$1" >&2
+  IFS= read -r reply || return 1
+  case $reply in [Yy] | [Yy][Ee][Ss]) return 0 ;; esac
+  return 1
+}
+
+# Globals for one move.
+ID="" SRC="" DEST="" SRC_FILE="" SRCP="" DSTP="" BK="" BACKED_UP=0
+DONE_ITEMS=()
+
+backup() { # keep a copy of a destination path before it is overwritten
+  [[ -e $1 ]] || return 0
+  local rel=${1#"$DEST"/} acct=${DEST##*/}
+  acct=${acct#.}
+  if [[ -z $BK ]]; then # one unique folder per run, even for runs in the same second
+    mkdir -p -- "$BACKUP_ROOT"
+    BK=$(mktemp -d "$BACKUP_ROOT/$(date +%Y%m%d-%H%M%S)-${ID:0:8}.XXXXXX") ||
+      die "could not create a backup folder in $BACKUP_ROOT"
+  fi
+  mkdir -p -- "$BK/$acct/$(dirname -- "$rel")"
+  cp -pR -- "$1" "$BK/$acct/$rel"
+  BACKED_UP=1
+}
+
+# copy_tree SRC_DIR DEST_DIR [SKIP_NAME]: merge SRC_DIR into DEST_DIR file by file; a
+# destination file that differs is backed up first. Sets TREE_CHANGED to the count.
+TREE_CHANGED=0
+copy_tree() {
+  local f rel d
+  TREE_CHANGED=0
+  mkdir -p -- "$2"
+  while IFS= read -r -d '' f; do
+    rel=${f#"$1"/}
+    [[ -z ${3:-} || ${rel##*/} != "$3" ]] || continue
+    d="$2/$rel"
+    if [[ -e $d || -L $d ]]; then
+      if cmp -s -- "$f" "$d"; then continue; fi
+      backup "$d"
+      rm -f -- "$d"
+    fi
+    mkdir -p -- "$(dirname -- "$d")"
+    cp -pR -- "$f" "$d" # -R copies a symlink as a link (GNU, BSD, BusyBox)
+    TREE_CHANGED=$((TREE_CHANGED + 1))
+  done < <(find "$1" \( -type f -o -type l \) -print0)
+}
+
+# same_tree A B [SKIP_NAME]: same files with the same contents (SKIP_NAME ignored).
+same_tree() {
+  local f rel
+  while IFS= read -r -d '' f; do
+    rel=${f#"$1"/}
+    [[ -z ${3:-} || ${rel##*/} != "$3" ]] || continue
+    cmp -s -- "$f" "$2/$rel" || return 1
+  done < <(find "$1" -type f -print0)
+  while IFS= read -r -d '' f; do
+    rel=${f#"$2"/}
+    [[ -z ${3:-} || ${rel##*/} != "$3" ]] || continue
+    [[ -e $1/$rel ]] || return 1
+  done < <(find "$2" -type f -print0)
+  return 0
+}
+
+copy_file_atomic() { # cp to a temp name next to the target, then rename into place
+  cp -p -- "$1" "$2.move-claude.$$"
+  mv -f -- "$2.move-claude.$$" "$2"
+}
+
+ensure_trailing_newline() {
+  if [[ -s $1 && -n $(tail -c1 "$1") ]]; then printf '\n' >>"$1"; fi
+}
+
+merge_memory_index() { # merge MEMORY.md: newer file wins, the other's missing entries appended
+  local base other tmp="$WORKDIR/memory-index" line ref
+  if [[ $1 -nt $2 ]]; then base=$1 other=$2; else base=$2 other=$1; fi
+  cp -- "$base" "$tmp"
+  ensure_trailing_newline "$tmp"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n ${line//[[:space:]]/} ]] || continue
+    ref=$(printf '%s' "$line" | grep -o '([^()]*\.md)' | head -n1) || ref=""
+    if [[ -n $ref ]]; then # an index entry: keep it unless that file is already indexed
+      grep -qF -- "$ref" "$tmp" || printf '%s\n' "$line" >>"$tmp"
+    else # any other line (heading, note): keep it unless already present verbatim
+      grep -qxF -- "$line" "$tmp" || printf '%s\n' "$line" >>"$tmp"
+    fi
+  done <"$other"
+  if ! cmp -s "$tmp" "$2"; then
+    backup "$2"
+    cat -- "$tmp" >"$2"
+  fi
+}
+
+MEM_CHANGED=0
+merge_memory() { # merge_memory SRC_MEMORY_DIR DEST_MEMORY_DIR
+  local f rel d
+  mkdir -p -- "$2"
+  while IFS= read -r -d '' f; do
+    rel=${f#"$1"/}
+    d="$2/$rel"
+    mkdir -p -- "$(dirname -- "$d")"
+    if [[ ! -e $d ]]; then
+      cp -p -- "$f" "$d"
+      MEM_CHANGED=$((MEM_CHANGED + 1))
+    elif cmp -s -- "$f" "$d"; then
+      :
+    elif [[ $rel == MEMORY.md ]]; then
+      merge_memory_index "$f" "$d"
+      MEM_CHANGED=$((MEM_CHANGED + 1))
+    elif [[ $f -nt $d ]]; then
+      backup "$d"
+      cp -p -- "$f" "$d"
+      MEM_CHANGED=$((MEM_CHANGED + 1))
+    fi
+  done < <(find "$1" -type f -print0)
+}
+
+copy_conversation() {
+  local f
+  # A copy of the same ID in another project folder of the destination breaks --resume.
+  for f in "$DEST"/projects/*/"$ID".jsonl; do
+    [[ ${f%/*} != "$DSTP" ]] || continue
+    backup "$f"
+    rm -f -- "$f"
+    if [[ -d ${f%.jsonl} ]]; then
+      backup "${f%.jsonl}"
+      rm -rf -- "${f%.jsonl}"
+    fi
+    DONE_ITEMS+=("moved aside an old duplicate from another project folder")
+  done
+
+  mkdir -p -- "$DSTP"
+  if [[ -f $DSTP/$ID.jsonl ]] && cmp -s -- "$SRC_FILE" "$DSTP/$ID.jsonl"; then
+    DONE_ITEMS+=("conversation: already identical in the destination")
+  else
+    backup "$DSTP/$ID.jsonl"
+    copy_file_atomic "$SRC_FILE" "$DSTP/$ID.jsonl" || die "could not copy the conversation"
+    DONE_ITEMS+=("conversation ($(plural "$(count_lines "$SRC_FILE")" line))")
+  fi
+
+  if [[ -d $SRCP/$ID ]]; then
+    copy_tree "$SRCP/$ID" "$DSTP/$ID"
+    if ((TREE_CHANGED > 0)); then DONE_ITEMS+=("subagents and saved results ($(plural "$TREE_CHANGED" file))"); fi
+  fi
+}
+
+copy_memory() {
+  local cwd common root m
+  local -a mems=("${SRCP##*/}")
+  # Sessions in a git worktree or subfolder also use the memory of the repository root.
+  cwd=$(session_cwd "$SRC_FILE")
+  if [[ -n $cwd ]] && command -v git >/dev/null 2>&1; then
+    cwd=$(posix_path "$cwd")
+    if [[ -d $cwd ]]; then
+      common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || common=""
+      if [[ -n $common ]]; then
+        case $common in /* | [A-Za-z]:*) ;; *) common="$cwd/$common" ;; esac
+        if common=$(abs_dir "$(posix_path "$common")") && [[ ${common##*/} == .git ]]; then
+          root=$(project_dirname "$(native_path "${common%/.git}")")
+          if [[ $root != "${mems[0]}" ]]; then mems+=("$root"); fi
+        fi
+      fi
+    fi
+  fi
+  for m in "${mems[@]}"; do
+    [[ -d $SRC/projects/$m/memory ]] || continue
+    is_empty_dir "$SRC/projects/$m/memory" && continue
+    MEM_CHANGED=0
+    merge_memory "$SRC/projects/$m/memory" "$DEST/projects/$m/memory"
+    if ((MEM_CHANGED > 0)); then
+      DONE_ITEMS+=("project memory ($(plural "$MEM_CHANGED" file) new or updated)")
+    else
+      DONE_ITEMS+=("project memory: already up to date")
+    fi
+  done
+}
+
+copy_session_state() {
+  local d f
+  if [[ -d $SRC/file-history/$ID ]]; then
+    copy_tree "$SRC/file-history/$ID" "$DEST/file-history/$ID"
+    if ((TREE_CHANGED > 0)); then DONE_ITEMS+=("/rewind checkpoints ($(plural "$TREE_CHANGED" file))"); fi
+  fi
+  if [[ -d $SRC/tasks/$ID ]]; then
+    # The task list is replaced as a whole (a stale task must not survive), never .lock.
+    if [[ -d $DEST/tasks/$ID ]] && same_tree "$SRC/tasks/$ID" "$DEST/tasks/$ID" .lock; then
+      :
+    else
+      if [[ -d $DEST/tasks/$ID ]]; then
+        backup "$DEST/tasks/$ID"
+        rm -rf -- "$DEST/tasks/$ID"
+      fi
+      copy_tree "$SRC/tasks/$ID" "$DEST/tasks/$ID" .lock
+      DONE_ITEMS+=("task list")
+    fi
+  fi
+  for d in session-env image-cache uploads; do
+    if [[ -d $SRC/$d/$ID ]]; then copy_tree "$SRC/$d/$ID" "$DEST/$d/$ID"; fi
+  done
+}
+
+copy_plans() {
+  local plan n=0
+  while IFS= read -r plan; do
+    [[ -n $plan && -f $SRC/plans/$plan ]] || continue
+    mkdir -p -- "$DEST/plans"
+    if ! cmp -s -- "$SRC/plans/$plan" "$DEST/plans/$plan" 2>/dev/null; then
+      backup "$DEST/plans/$plan"
+      cp -p -- "$SRC/plans/$plan" "$DEST/plans/$plan"
+      n=$((n + 1))
+    fi
+  done < <({
+    grep -o 'plans/[A-Za-z0-9._-]*\.md' "$SRC_FILE" | sed 's|^plans/||'
+    grep -o '"slug":"[A-Za-z0-9._-]*"' "$SRC_FILE" | sed 's/^"slug":"//; s/"$/.md/'
+  } 2>/dev/null | sort -u || true)
+  if ((n > 0)); then DONE_ITEMS+=("plans ($n)"); fi
+}
+
+copy_prompt_history() {
+  local mine="$WORKDIR/history-src" theirs="$WORKDIR/history-dest" new="$WORKDIR/history-new" n f
+  [[ -f $SRC/history.jsonl ]] || return 0
+  grep -F "\"sessionId\":\"$ID\"" "$SRC/history.jsonl" >"$mine" 2>/dev/null || true
+  [[ -s $mine ]] || return 0
+  : >"$theirs"
+  if [[ -f $DEST/history.jsonl ]]; then
+    grep -F "\"sessionId\":\"$ID\"" "$DEST/history.jsonl" >"$theirs" 2>/dev/null || true
+  fi
+  awk 'FILENAME == ARGV[1] { seen[$0] = 1; next } !($0 in seen)' \
+    "$theirs" "$mine" >"$new"
+  n=$(count_lines "$new")
+  if ((n > 0)); then
+    if [[ -f $DEST/history.jsonl ]]; then ensure_trailing_newline "$DEST/history.jsonl"; fi
+    cat -- "$new" >>"$DEST/history.jsonl"
+    DONE_ITEMS+=("prompt history ($n)")
+  fi
+  if [[ -d $SRC/paste-cache ]]; then # pasted content referenced by that history
+    mkdir -p -- "$DEST/paste-cache"
+    for f in "$SRC"/paste-cache/*; do
+      [[ -e $DEST/paste-cache/${f##*/} ]] || cp -pR -- "$f" "$DEST/paste-cache/"
+    done
+  fi
+}
+
+cmd_move() {
+  local query=$1 dest_arg=$2 src_arg=${3:-} src_req="" new_account=0 f i acc c
+  local -a m_acc=() m_file=() ids=() older=()
+
+  # ---- the conversation ID
+  if [[ $query == *.jsonl && -f $query ]]; then
+    query=${query##*/}
+    query=${query%.jsonl}
+  fi
+  [[ $query =~ ^[A-Za-z0-9-]{4,}$ ]] || usage_error "not a session ID: $query"
+
+  # ---- the destination account
+  case $dest_arg in
+    */* | *\\* | [A-Za-z]:* | '~'*) ;;
+    *) [[ $dest_arg =~ ^\.?[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage_error "invalid account name: $dest_arg" ;;
+  esac
+  DEST=$(resolve_account "$dest_arg")
+  if [[ -e $DEST && ! -d $DEST ]]; then
+    die "$(tilde "$DEST") exists and is not a folder"
+  elif [[ -d $DEST ]]; then
+    DEST=$(abs_dir "$DEST")
+    if is_empty_dir "$DEST"; then
+      new_account=1
+    elif ! is_claude_dir "$DEST"; then
+      die "$(tilde "$DEST") exists but is not a Claude Code account folder; refusing to write into it"
+    fi
+  else
+    [[ -d $(dirname -- "$DEST") ]] || die "parent folder of $DEST does not exist"
+    new_account=1
+  fi
+
+  # ---- an explicitly requested source account
+  if [[ -n $src_arg ]]; then
+    src_req=$(resolve_account "$src_arg")
+    src_req=$(abs_dir "$src_req") || die "source account not found: $src_arg"
+    is_account "$src_req" || die "$(tilde "$src_req") is not a Claude Code account folder"
+    [[ $src_req != "$DEST" ]] || usage_error "source and destination are the same account"
+  fi
+
+  # ---- find every copy of the conversation
+  load_accounts
+  if [[ -n $src_req ]] && ! contains "$src_req" ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; then
+    ACCOUNTS+=("$src_req")
+    sort_accounts
+  fi
+  for acc in ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; do
+    for f in "$acc"/projects/*/"$query"*.jsonl; do
+      is_transcript "$f" || continue
+      m_acc+=("$acc")
+      m_file+=("$f")
+    done
+  done
+  ((${#m_file[@]})) || die "no conversation with ID '$query' in any account. Run '$PROG' to list them."
+
+  while IFS= read -r i; do ids+=("$i"); done < <(
+    for f in "${m_file[@]}"; do
+      f=${f##*/}
+      printf '%s\n' "${f%.jsonl}"
+    done | sort -u
+  )
+  if ((${#ids[@]} > 1)); then
+    printf "%s: error: '%s' matches several conversations; use more characters of the ID:\n" "$PROG" "$query" >&2
+    printf '  %s\n' "${ids[@]}" >&2
+    exit 1
+  fi
+  ID=${ids[0]}
+
+  # ---- source: the newest copy outside the destination (or the requested account)
+  for ((i = 0; i < ${#m_file[@]}; i++)); do
+    acc=${m_acc[i]}
+    f=${m_file[i]}
+    [[ $acc != "$DEST" ]] || continue
+    [[ -z $src_req || $acc == "$src_req" ]] || continue
+    if [[ -z $SRC_FILE || $f -nt $SRC_FILE ]]; then
+      if [[ -n $SRC_FILE ]]; then older+=("$SRC"); fi
+      SRC=$acc
+      SRC_FILE=$f
+    else
+      older+=("$acc")
+    fi
+  done
+  if [[ -z $SRC_FILE ]]; then
+    [[ -z $src_req ]] || die "that conversation is not in $(display_name "$src_req")"
+    echo "Conversation $ID is already in $(display_name "$DEST") and in no other account."
+    echo "Open it with:  $(open_cmd "$DEST") --resume $ID"
+    return 0
+  fi
+
+  SRCP=${SRC_FILE%/*}
+  DSTP="$DEST/projects/${SRCP##*/}"
+  local cwd src_name dest_name
+  cwd=$(session_cwd "$SRC_FILE")
+  src_name=$(display_name "$SRC")
+  dest_name=$(display_name "$DEST")
+
+  echo "Conversation: $ID"
+  echo "From:         $src_name   ->   To: $dest_name$( ((new_account)) && echo ' (new account)')"
+  [[ -z $cwd ]] || echo "Project:      $cwd"
+  for c in ${older[@]+"${older[@]}"}; do
+    echo "              (another copy is also in $(display_name "$c"); using the newest one, from $src_name)"
+  done
+  echo
+
+  # ---- create the destination account if needed
+  if ((new_account)); then
+    if [[ ! -d $DEST ]]; then
+      echo "Account '$dest_arg' does not exist yet (no folder at $(tilde "$DEST"))."
+      if ((${#ACCOUNTS[@]})); then
+        echo "Existing accounts:"
+        for acc in "${ACCOUNTS[@]}"; do printf '  %-16s %s\n' "$(display_name "$acc")" "$(tilde "$acc")"; done
+      fi
+      echo
+    fi
+    if ((ASSUME_YES)); then
+      :
+    elif [[ -t 0 ]]; then
+      confirm "Create $(tilde "$DEST") as a new account and copy the conversation there?" ||
+        {
+          echo "Nothing changed."
+          exit 1
+        }
+    else
+      die "account $(tilde "$DEST") does not exist; re-run with --yes to create it"
+    fi
+    mkdir -p -- "$DEST/projects"
+    chmod 700 -- "$DEST"
+    DEST=$(abs_dir "$DEST")
+    DSTP="$DEST/projects/${SRCP##*/}"
+  fi
+
+  # ---- safety checks
+  if ((!FORCE)); then
+    if is_open "$SRC" "$ID"; then
+      die "the conversation is OPEN in $src_name. Close it first (type /exit), then run this again."
+    fi
+    if is_open "$DEST" "$ID"; then
+      die "the conversation is OPEN in $dest_name. Close it first (type /exit), then run this again."
+    fi
+    for f in "$DEST"/projects/*/"$ID".jsonl; do
+      if ! cmp -s -- "$SRC_FILE" "$f" && [[ $f -nt $SRC_FILE ]]; then
+        die "the copy in $dest_name is NEWER than the one in $src_name (you probably continued it there).
+  Not overwriting it. To continue it, just open it:  $(open_cmd "$DEST") --resume $ID
+  To replace it anyway, re-run with --force (the current copy is backed up first)."
+      fi
+    done
+  fi
+
+  # ---- copy
+  copy_conversation
+  copy_memory
+  copy_session_state
+  copy_plans
+  copy_prompt_history
+
+  echo "Copied:"
+  printf '  - %s\n' "${DONE_ITEMS[@]}"
+  if ((BACKED_UP)); then echo "  (what was in the destination before is backed up in $(tilde "$BK"))"; fi
+  echo
+  echo "Done. To continue the conversation with $dest_name:"
+  [[ -z $cwd ]] || echo "  cd \"$cwd\""
+  echo "  $(open_cmd "$DEST") --resume $ID"
+  if ((new_account)); then
+    echo
+    echo "This is a new account: the first time you open it, log in with /login."
+    local short=${DEST#"$HOME"/.}
+    if ! alias_of_dir "$DEST" >/dev/null && [[ $DEST == "$HOME"/.* && $short != */* ]]; then
+      echo "Tip: add a shortcut to your shell rc file (~/.bashrc, ~/.zshrc...):"
+      echo "  alias $short='CLAUDE_CONFIG_DIR=\"\$HOME/.$short\" claude'"
+    fi
+  fi
+  echo
+  echo "The copy in $src_name is left untouched. Keep using only the one in $dest_name."
+}
+
+# ----------------------------------------------------------------------------- main
+
+main() {
+  local -a args=()
+  while (($#)); do
+    case $1 in
+      -f | --force) FORCE=1 ;;
+      -y | --yes) ASSUME_YES=1 ;;
+      -n | --limit)
+        [[ $# -ge 2 && $2 =~ ^[0-9]+$ && $2 -gt 0 ]] || usage_error "$1 needs a positive number"
+        LIST_LIMIT=$2
+        shift
+        ;;
+      -h | --help | help)
+        usage
+        exit 0
+        ;;
+      -V | --version)
+        echo "$PROG $VERSION"
+        exit 0
+        ;;
+      --)
+        shift
+        args+=("$@")
+        break
+        ;;
+      -?*) usage_error "unknown option: $1" ;;
+      *) args+=("$1") ;;
+    esac
+    shift
+  done
+
+  [[ -n ${HOME:-} && -d $HOME ]] || die "HOME is not set to a folder"
+  HOME=$(abs_dir "$HOME") # physical, to match the physical account paths
+  BACKUP_ROOT="${MOVE_CLAUDE_BACKUP_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ferryhand/move-claude/backups}"
+  WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/move-claude.XXXXXX") || die "could not create a temporary folder"
+  load_aliases
+
+  if ((${#args[@]} == 0)); then
+    cmd_list
+    return
+  fi
+  case ${args[0]} in
+    list | ls)
+      ((${#args[@]} == 1)) || usage_error "'list' takes no arguments"
+      cmd_list
+      ;;
+    accounts)
+      ((${#args[@]} == 1)) || usage_error "'accounts' takes no arguments"
+      cmd_accounts
+      ;;
+    *)
+      ((${#args[@]} >= 2)) || usage_error "missing destination account (e.g. $PROG ${args[0]} claude-e)"
+      ((${#args[@]} <= 3)) || usage_error "too many arguments"
+      cmd_move "${args[@]}"
+      ;;
+  esac
+}
+
+main "$@"
