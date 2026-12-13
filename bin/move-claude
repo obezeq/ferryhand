@@ -745,6 +745,12 @@ repo_roots() {
   common=$(clean_path "$common")
   [[ ${common##*/} == .git ]] || return 0 # a bare or separate git dir: no root folder
   root=${common%/.git}
+  # A subfolder of the repository itself: the recorded root is the recorded CWD minus the
+  # subfolder git reports. Purely textual, so it holds whatever form the paths take.
+  prefix=${prefix%/}
+  if [[ -n $prefix && $root == "$(clean_path "$top")" && $rec == *"/$prefix" ]]; then
+    printf '%s\n' "${rec%/"$prefix"}"
+  fi
   if mapped=$(rebase_path "$gcwd" "$rec" "$root"); then printf '%s\n' "$mapped"; fi
   printf '%s\n' "$root"
   if phys=$(abs_dir "$(posix_path "$root")"); then native_path "$phys"; fi
