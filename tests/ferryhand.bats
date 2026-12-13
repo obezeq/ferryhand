@@ -47,9 +47,9 @@ make_bundled() {
 @test "no arguments: help with the tool list, exit 0" {
   fh
   [ "$status" -eq 0 ]
-  [[ $output == *"Usage:"* ]]
-  [[ $output == *"ferryhand <tool> [args...]"* ]]
-  [[ $output == *"  move-claude "*"Copy a Claude Code conversation to another account"* ]]
+  [[ $output == *"Usage:"* ]] || false
+  [[ $output == *"ferryhand <tool> [args...]"* ]] || false
+  [[ $output == *"  move-claude "*"Copy a Claude Code conversation to another account"* ]] || false
 }
 
 @test "-h, --help and help print the same help" {
@@ -65,7 +65,7 @@ make_bundled() {
 @test "list and ls show move-claude with its description" {
   fh list
   [ "$status" -eq 0 ]
-  [[ $output == *"  move-claude      Copy a Claude Code conversation to another account, so you can --resume it there"* ]]
+  [[ $output == *"  move-claude      Copy a Claude Code conversation to another account, so you can --resume it there"* ]] || false
   local expected=$output
   fh ls
   [ "$status" -eq 0 ]
@@ -82,9 +82,9 @@ make_bundled() {
   mkdir "$INST/somedir"
   fh list
   [ "$status" -eq 0 ]
-  [[ $output == *"move-claude"* ]]
+  [[ $output == *"move-claude"* ]] || false
   for word in unrelated tool.sh late "marker too late" blob "not a script" extra "move-claude.cmd" somedir; do
-    [[ $output != *"$word"* ]]
+    [[ $output != *"$word"* ]] || false
   done
   run grep -c '^  ferryhand ' <<<"$output"
   [ "$output" = 0 ]
@@ -94,16 +94,16 @@ make_bundled() {
   make_bundled unrelated $'#!/usr/bin/env bash\necho ran unrelated\n'
   fh unrelated
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown tool: unrelated"* ]]
-  [[ $output != *"ran unrelated"* ]]
+  [[ $output == *"unknown tool: unrelated"* ]] || false
+  [[ $output != *"ran unrelated"* ]] || false
 }
 
 @test "the marker is read from CRLF files without the carriage return" {
   make_bundled crlf $'#!/usr/bin/env bash\r\n# ferryhand-tool:   Tool with Windows line endings\r\necho hi\r\n'
   fh list
   [ "$status" -eq 0 ]
-  [[ $output == *"  crlf             Tool with Windows line endings"* ]]
-  [[ $output != *$'\r'* ]]
+  [[ $output == *"  crlf             Tool with Windows line endings"* ]] || false
+  [[ $output != *$'\r'* ]] || false
 }
 
 @test "list with no tools says so" {
@@ -112,21 +112,21 @@ make_bundled() {
   cp "$REPO_BIN/ferryhand" "$lone/"
   run "$BASH_BIN" "$lone/ferryhand" list
   [ "$status" -eq 0 ]
-  [[ $output != *"move-claude"* ]]
+  [[ $output != *"move-claude"* ]] || false
 }
 
 @test "the repository's own bin/ferryhand lists move-claude" {
   run "$BASH_BIN" "$REPO_BIN/ferryhand" list
   [ "$status" -eq 0 ]
-  [[ $output == *"  move-claude "* ]]
-  [[ $output != *".cmd"* ]]
+  [[ $output == *"  move-claude "* ]] || false
+  [[ $output != *".cmd"* ]] || false
 }
 
 @test "--version, -V and version print the version" {
   for opt in --version -V version; do
     fh "$opt"
     [ "$status" -eq 0 ]
-    [[ $output =~ ^ferryhand\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+    [[ $output =~ ^ferryhand\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || false
   done
 }
 
@@ -150,19 +150,19 @@ make_bundled() {
     [ "$status" -eq 0 ]
     [ "$output" = "$expected" ]
   done
-  [[ $output == *"move-claude"*"Usage:"* ]]
+  [[ $output == *"move-claude"*"Usage:"* ]] || false
 }
 
 @test "help of an unknown tool exits 2" {
   fh help nosuchtool
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown tool: nosuchtool"* ]]
+  [[ $output == *"unknown tool: nosuchtool"* ]] || false
 }
 
 @test "help of a built-in command shows the general help" {
   fh help list
   [ "$status" -eq 0 ]
-  [[ $output == *"Usage:"* ]]
+  [[ $output == *"Usage:"* ]] || false
 }
 
 # ----------------------------------------------------------------------------- running tools
@@ -188,13 +188,13 @@ make_bundled() {
 @test "move-claude --version runs through the dispatcher" {
   fh move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output =~ ^move-claude\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ $output =~ ^move-claude\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || false
 }
 
 @test "move-claude --bogus exits 2 with its message on stderr only" {
   fh move-claude --bogus
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown option: --bogus"* ]]
+  [[ $output == *"unknown option: --bogus"* ]] || false
   local out="$BATS_TEST_TMPDIR/out" err="$BATS_TEST_TMPDIR/err" st=0
   "$BASH_BIN" "$FH" move-claude --bogus >"$out" 2>"$err" </dev/null || st=$?
   [ "$st" -eq 2 ]
@@ -215,34 +215,34 @@ make_bundled() {
 @test "unknown tool exits 2 and suggests a close name" {
   fh mvoe-claude
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown tool: mvoe-claude (did you mean: move-claude?)"* ]]
-  [[ $output == *"Run 'ferryhand help'"* ]]
+  [[ $output == *"unknown tool: mvoe-claude (did you mean: move-claude?)"* ]] || false
+  [[ $output == *"Run 'ferryhand help'"* ]] || false
   fh move
   [ "$status" -eq 2 ]
-  [[ $output == *"did you mean: move-claude?"* ]]
+  [[ $output == *"did you mean: move-claude?"* ]] || false
   fh lsit
   [ "$status" -eq 2 ]
-  [[ $output == *"did you mean: list?"* ]]
+  [[ $output == *"did you mean: list?"* ]] || false
 }
 
 @test "unknown tool with nothing close exits 2 without a suggestion" {
   fh zzzzzz
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown tool: zzzzzz"* ]]
-  [[ $output != *"did you mean"* ]]
+  [[ $output == *"unknown tool: zzzzzz"* ]] || false
+  [[ $output != *"did you mean"* ]] || false
 }
 
 @test "unknown option exits 2" {
   fh --bogus
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown option: --bogus"* ]]
+  [[ $output == *"unknown option: --bogus"* ]] || false
 }
 
 @test "names that are paths or empty are rejected with exit 2" {
   for name in "" ../bin/move-claude "$INST/move-claude" ./move-claude .hidden; do
     fh "$name"
     [ "$status" -eq 2 ]
-    [[ $output != *"Usage:"*"move-claude"*"--force"* ]]
+    [[ $output != *"Usage:"*"move-claude"*"--force"* ]] || false
   done
 }
 
@@ -255,14 +255,14 @@ make_bundled() {
   [ "$status" -eq 0 ]
   [ "$output" = "hello from plugin: big world" ]
   fh list
-  [[ $output == *"  hello            (plugin: $PLUG/ferryhand-hello)"* ]]
+  [[ $output == *"  hello            (plugin: $PLUG/ferryhand-hello)"* ]] || false
 }
 
 @test "a plugin's marker line is its description, and help passes --help" {
   make_plugin "$PLUG" greet 'echo "greet got: $*"' "Say hello"
   PATH="$PLUG:$PATH"
   fh list
-  [[ $output == *"  greet            Say hello"* ]]
+  [[ $output == *"  greet            Say hello"* ]] || false
   fh help greet
   [ "$status" -eq 0 ]
   [ "$output" = "greet got: --help" ]
@@ -273,7 +273,7 @@ make_bundled() {
   PATH="$PLUG:$PATH"
   fh move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output == move-claude\ * ]]
+  [[ $output == move-claude\ * ]] || false
 }
 
 @test "the first plugin on PATH wins" {
@@ -296,16 +296,16 @@ make_bundled() {
   PATH="$PLUG:$PATH"
   fh list
   [ "$status" -eq 0 ]
-  [[ $output != *PLUGIN* && $output != *"bundled help"* ]]
-  [[ $output != *"  list "* && $output != *"  version "* && $output != *"  help "* ]]
+  [[ $output != *PLUGIN* && $output != *"bundled help"* ]] || false
+  [[ $output != *"  list "* && $output != *"  version "* && $output != *"  help "* ]] || false
   fh version
-  [[ $output == ferryhand\ * ]]
+  [[ $output == ferryhand\ * ]] || false
 }
 
 @test "sh ferryhand re-runs itself with bash" {
   run sh "$FH" --version
   [ "$status" -eq 0 ]
-  [[ $output =~ ^ferryhand\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ $output =~ ^ferryhand\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || false
 }
 
 @test "non-executable ferryhand-<name> files are not plugins" {
@@ -315,7 +315,7 @@ make_bundled() {
   fh noexec
   [ "$status" -eq 2 ]
   fh list
-  [[ $output != *noexec* ]]
+  [[ $output != *noexec* ]] || false
 }
 
 @test "empty PATH entries do not make the current folder a plugin folder" {
@@ -327,11 +327,11 @@ make_bundled() {
   PATH=":$PLUG::$PATH:"
   fh evil
   [ "$status" -eq 2 ]
-  [[ $output != *EVIL* ]]
+  [[ $output != *EVIL* ]] || false
   fh good
   [ "$output" = GOOD ]
   fh list
-  [[ $output != *evil* ]]
+  [[ $output != *evil* ]] || false
 }
 
 @test "a Windows-style ferryhand-<name>.cmd plugin is listed and run as <name>" {
@@ -340,8 +340,8 @@ make_bundled() {
   chmod +x "$PLUG/ferryhand-winplug.cmd"
   PATH="$PLUG:$PATH"
   fh list
-  [[ $output == *"  winplug "* ]]
-  [[ $output != *"winplug.cmd "* ]]
+  [[ $output == *"  winplug "* ]] || false
+  [[ $output != *"winplug.cmd "* ]] || false
   fh winplug x
   [ "$status" -eq 0 ]
   [ "$output" = "winplug: x" ]
@@ -360,11 +360,11 @@ make_bundled() {
   for link in fh fh-chain fh-rel; do
     run "$BASH_BIN" "$links/$link" list
     [ "$status" -eq 0 ]
-    [[ $output == *"  move-claude "* ]]
-    [[ $output != *decoy* ]]
+    [[ $output == *"  move-claude "* ]] || false
+    [[ $output != *decoy* ]] || false
     run "$BASH_BIN" "$links/$link" move-claude --version
     [ "$status" -eq 0 ]
-    [[ $output == move-claude\ * ]]
+    [[ $output == move-claude\ * ]] || false
   done
 }
 
@@ -373,26 +373,26 @@ make_bundled() {
   if [[ ! -L "$BATS_TEST_TMPDIR/linked bin" ]]; then skip "symbolic links are not available here"; fi
   run "$BASH_BIN" "$BATS_TEST_TMPDIR/linked bin/ferryhand" move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output == move-claude\ * ]]
+  [[ $output == move-claude\ * ]] || false
 }
 
 @test "works when the files lost their exec bit" {
   chmod -x "$FH" "$INST/move-claude"
   fh list
-  [[ $output == *"  move-claude "* ]]
+  [[ $output == *"  move-claude "* ]] || false
   fh move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output == move-claude\ * ]]
+  [[ $output == move-claude\ * ]] || false
   fh help move-claude
   [ "$status" -eq 0 ]
-  [[ $output == *"Usage:"* ]]
+  [[ $output == *"Usage:"* ]] || false
 }
 
 @test "a bundled non-Bash tool without the exec bit runs through its #! line" {
   printf '#!/bin/sh\n# ferryhand-tool: A POSIX sh tool\necho "sh tool: $*"\n' >"$INST/shtool"
   chmod -x "$INST/shtool"
   fh list
-  [[ $output == *"  shtool           A POSIX sh tool"* ]]
+  [[ $output == *"  shtool           A POSIX sh tool"* ]] || false
   fh shtool a b
   [ "$status" -eq 0 ]
   [ "$output" = "sh tool: a b" ]
@@ -412,12 +412,12 @@ make_bundled() {
   cd "$INST"
   run "$BASH_BIN" ferryhand list
   [ "$status" -eq 0 ]
-  [[ $output == *"  move-claude "* ]]
+  [[ $output == *"  move-claude "* ]] || false
   cd "$BATS_TEST_TMPDIR"
   PATH="$INST:$PATH"
   run "$BASH_BIN" ferryhand move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output == move-claude\ * ]]
+  [[ $output == move-claude\ * ]] || false
 }
 
 @test "CDPATH does not change where the tools are looked for" {
@@ -425,6 +425,6 @@ make_bundled() {
   cd "$BATS_TEST_TMPDIR/inst dir"
   CDPATH="$BATS_TEST_TMPDIR/other" run "$BASH_BIN" bin/ferryhand list
   [ "$status" -eq 0 ]
-  [[ $output == *"  move-claude "* ]]
-  [[ $output != *"$BATS_TEST_TMPDIR/other"* ]]
+  [[ $output == *"  move-claude "* ]] || false
+  [[ $output != *"$BATS_TEST_TMPDIR/other"* ]] || false
 }

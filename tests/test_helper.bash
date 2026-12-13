@@ -31,6 +31,48 @@ set_home() {
   BACKUPS="$HOME/.local/state/ferryhand/move-claude/backups"
 }
 
+# set_home_via_link LINK TARGET [NAME]: a fake $HOME whose path goes through a symlink, so its
+# logical and physical forms differ, as on real machines:
+#   set_home_via_link var private/var        macOS: /var -> /private/var (temp folders live there)
+#   set_home_via_link RUNNER~1 runneradmin   Windows: an 8.3 short name vs the long name
+# Sets HOME_REAL to the physical form (every symlink resolved, the test folder's own too:
+# it is under /var on macOS). Skips the test where symlinks cannot be made (Git Bash copies
+# instead of linking by default).
+set_home_via_link() {
+  local base="$BATS_TEST_TMPDIR/links"
+  mkdir -p "$base/$2"
+  if ! ln -s "$2" "$base/$1" 2>/dev/null || [ ! -L "$base/$1" ]; then
+    skip "symlinks are not available"
+  fi
+  export HOME="$base/$1/${3:-home}"
+  mkdir -p "$HOME"
+  # shellcheck disable=SC2034 # used by the .bats files
+  HOME_REAL=$(cd -P -- "$HOME" && pwd -P)
+  BACKUPS="$HOME/.local/state/ferryhand/move-claude/backups"
+}
+
+# fake_bsd_chmod: put first on PATH a chmod that reads its arguments like BSD / macOS chmod:
+# option parsing stops at the mode, so in "chmod 700 -- DIR" the "--" is a file name.
+fake_bsd_chmod() {
+  local bin="$BATS_TEST_TMPDIR/bsd-bin" real
+  real=$(command -v chmod)
+  mkdir -p "$bin"
+  cat >"$bin/chmod" <<EOF
+#!/bin/sh
+seen_mode=0
+for a in "\$@"; do
+  if [ "\$seen_mode" = 1 ] && [ "\$a" = "--" ]; then
+    echo "chmod: --: No such file or directory" >&2
+    exit 1
+  fi
+  case \$a in -*) ;; *) seen_mode=1 ;; esac
+done
+exec "$real" "\$@"
+EOF
+  "$real" +x "$bin/chmod"
+  export PATH="$bin:$PATH"
+}
+
 is_windows() {
   case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) return 0 ;; esac
   return 1

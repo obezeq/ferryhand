@@ -42,6 +42,18 @@ run_fake() {
 # shellcheck disable=SC2012 # the permission string is all we read
 perms_of() { ls -ld "$1" | cut -c1-10; }
 
+# Carriage returns are checked with tr and cmp, which see the bytes as they are. Not
+# with grep: Git for Windows' grep drops every CR from a file with CRLF line endings.
+# And never through a command substitution: bash re-reads its text, where $'\r' is
+# now a raw CR, and Git Bash's bash drops raw CRs from the code it reads, so
+# $(grep -c $'\r' FILE) would really run grep -c ''.
+
+# crlf_lines FILE: FILE with every line ending in CRLF.
+crlf_lines() {
+  local line
+  tr -d '\r' <"$1" | while IFS= read -r line || [ -n "$line" ]; do printf '%s\r\n' "$line"; done
+}
+
 rc_files_absent() {
   local f
   for f in .zshrc .bashrc .bash_profile .bash_login .profile .cshrc .tcshrc .config/fish/config.fish; do
@@ -54,9 +66,9 @@ rc_files_absent() {
 @test "setup.sh --help shows usage and exits 0" {
   run_setup --help
   [ "$status" -eq 0 ]
-  [[ $output == *"Usage: ./setup.sh [TOOL...]"* ]]
+  [[ $output == *"Usage: ./setup.sh [TOOL...]"* ]] || false
   for opt in --prefix --uninstall --list --yes --no-modify-path --force --help FERRYHAND_PREFIX "Exit status"; do
-    [[ $output == *"$opt"* ]]
+    [[ $output == *"$opt"* ]] || false
   done
   [ ! -e "$PREFIX" ]
 }
@@ -64,8 +76,8 @@ rc_files_absent() {
 @test "setup.sh: unknown option exits 2" {
   run_setup --bogus
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown option: --bogus"* ]]
-  [[ $output == *"--help"* ]]
+  [[ $output == *"unknown option: --bogus"* ]] || false
+  [[ $output == *"--help"* ]] || false
 }
 
 @test "setup.sh: --prefix without a directory exits 2" {
@@ -85,15 +97,15 @@ rc_files_absent() {
 @test "setup.sh: unknown tool exits 2 and installs nothing" {
   run_setup nope --prefix "$PREFIX"
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown tool: nope"* ]]
-  [[ $output == *"move-claude"* ]]
+  [[ $output == *"unknown tool: nope"* ]] || false
+  [[ $output == *"move-claude"* ]] || false
   [ ! -e "$PREFIX" ]
 }
 
 @test "setup.sh: output has no colour codes when not on a terminal" {
   run_setup --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output != *$'\033'* ]]
+  [[ $output != *$'\033'* ]] || false
 }
 
 @test "setup.sh works when started with sh" {
@@ -121,16 +133,16 @@ rc_files_absent() {
   [ -x "$PREFIX/move-claude" ]
   run "$dir/sh" "$REPO/setup.sh" --uninstall --prefix "$PREFIX" </dev/null
   [ "$status" -eq 0 ]
-  [[ $output == *"removed $PREFIX/move-claude"* ]]
+  [[ $output == *"removed $PREFIX/move-claude"* ]] || false
   [ ! -e "$PREFIX/move-claude" ]
 }
 
 # sourced_by SHELL...: source setup.sh from SHELL and report what happened after it.
 sourced_by() {
   run "$@" -c '. "$1"; echo "status $?"; echo "shell survived"' _ "$REPO/setup.sh"
-  [[ $output == *"setup.sh: error: run it, do not source it: ./setup.sh"* ]]
-  [[ $output == *"status 1"* ]]
-  [[ $output == *"shell survived" ]]
+  [[ $output == *"setup.sh: error: run it, do not source it: ./setup.sh"* ]] || false
+  [[ $output == *"status 1"* ]] || false
+  [[ $output == *"shell survived" ]] || false
   [ ! -e "$HOME/.local/bin" ]
 }
 
@@ -148,8 +160,8 @@ sourced_by() {
 @test "setup.sh refuses to be sourced from a script, but runs from one" {
   printf '. "$1"\necho "status $?"\n' >"$BATS_TEST_TMPDIR/caller.sh"
   run sh "$BATS_TEST_TMPDIR/caller.sh" "$REPO/setup.sh"
-  [[ $output == *"do not source it"* ]]
-  [[ $output == *"status 1"* ]]
+  [[ $output == *"do not source it"* ]] || false
+  [[ $output == *"status 1"* ]] || false
   printf 'sh "$1" --list\n' >"$BATS_TEST_TMPDIR/caller.sh"
   run sh "$BATS_TEST_TMPDIR/caller.sh" "$REPO/setup.sh"
   [ "$status" -eq 0 ]
@@ -173,7 +185,7 @@ sourced_by() {
   fi
   run ${as_root[@]+"${as_root[@]}"} env SUDO_USER=someone "${MOVE_CLAUDE_BASH:-bash}" "$REPO/setup.sh" --prefix "$PREFIX" </dev/null
   [ "$status" -eq 1 ]
-  [[ $output == *"setup.sh: error: run setup.sh as yourself, without sudo"* ]]
+  [[ $output == *"setup.sh: error: run setup.sh as yourself, without sudo"* ]] || false
   [ ! -e "$PREFIX" ]
   rc_files_absent
 
@@ -184,7 +196,7 @@ sourced_by() {
 
   run ${as_root[@]+"${as_root[@]}"} env SUDO_USER=someone "${MOVE_CLAUDE_BASH:-bash}" "$REPO/setup.sh" --uninstall --prefix "$PREFIX" </dev/null
   [ "$status" -eq 1 ]
-  [[ $output == *"without sudo"* ]]
+  [[ $output == *"without sudo"* ]] || false
   [ -x "$PREFIX/move-claude" ]
 }
 
@@ -193,8 +205,8 @@ sourced_by() {
   cp "$REPO/setup.sh" "$BATS_TEST_TMPDIR/lone/"
   run "${MOVE_CLAUDE_BASH:-bash}" "$BATS_TEST_TMPDIR/lone/setup.sh" --prefix "$PREFIX" </dev/null
   [ "$status" -eq 1 ]
-  [[ $output == *"no tools found"* ]]
-  [[ $output == *"git clone https://github.com/obezeq/ferryhand.git"* ]]
+  [[ $output == *"no tools found"* ]] || false
+  [[ $output == *"git clone https://github.com/obezeq/ferryhand.git"* ]] || false
   [ ! -e "$PREFIX" ]
 }
 
@@ -205,11 +217,10 @@ sourced_by() {
   [ "$status" -eq 0 ]
   [ -x "$PREFIX/move-claude" ]
   cmp -s "$REPO/bin/move-claude" "$PREFIX/move-claude"
-  [[ $output == *"$PREFIX/move-claude (installed)"* ]]
-  [[ $output == *"ok: move-claude "[0-9]* ]]
+  [[ $output == *"$PREFIX/move-claude (installed)"* ]] || false
+  [[ $output == *"ok: move-claude "[0-9]* ]] || false
   if is_windows; then
-    [ -f "$PREFIX/move-claude.cmd" ]
-    [ "$(grep -c -v $'\r$' "$PREFIX/move-claude.cmd" || true)" = "0" ]
+    crlf_lines "$REPO/bin/move-claude.cmd" | cmp -s - "$PREFIX/move-claude.cmd"
   else
     [ "$(perms_of "$PREFIX/move-claude")" = "-rwxr-xr-x" ]
     [ ! -e "$PREFIX/move-claude.cmd" ]
@@ -223,15 +234,15 @@ sourced_by() {
   [ "$status" -eq 0 ]
   [ -x "$PREFIX/ferryhand" ]
   cmp -s "$REPO/bin/ferryhand" "$PREFIX/ferryhand"
-  [[ $output == *"$PREFIX/ferryhand (installed)"* ]]
-  [[ $output == *"ok: ferryhand "[0-9]* ]]
+  [[ $output == *"$PREFIX/ferryhand (installed)"* ]] || false
+  [[ $output == *"ok: ferryhand "[0-9]* ]] || false
   cd "$BATS_TEST_TMPDIR" # not the repository: the tools must come from the prefix
   run "$PREFIX/ferryhand" list
   [ "$status" -eq 0 ]
-  [[ $output == *"move-claude"*"Copy a Claude Code conversation"* ]]
+  [[ $output == *"move-claude"*"Copy a Claude Code conversation"* ]] || false
   run "$PREFIX/ferryhand" move-claude --version
   [ "$status" -eq 0 ]
-  [[ $output == "move-claude "[0-9]* ]]
+  [[ $output == "move-claude "[0-9]* ]] || false
 }
 
 @test "setup.sh TOOL installs only that tool" {
@@ -242,7 +253,7 @@ sourced_by() {
   [ "$status" -eq 0 ]
   [ -x "$PREFIX/beta" ]
   [ ! -e "$PREFIX/alpha" ]
-  [[ $output == *"ok: beta 0.1.0"* ]]
+  [[ $output == *"ok: beta 0.1.0"* ]] || false
   [ "$(grep -c "(installed)" <<<"$output")" -eq 1 ]
 }
 
@@ -257,7 +268,7 @@ sourced_by() {
   run_setup --prefix "$dir"
   [ "$status" -eq 0 ]
   [ -x "$dir/move-claude" ]
-  [[ $output == *"Installing to $dir:"* ]]
+  [[ $output == *"Installing to $dir:"* ]] || false
 
   run_setup "--prefix=$dir 2/"
   [ "$status" -eq 0 ]
@@ -284,7 +295,7 @@ sourced_by() {
   run_setup --prefix rel/bin
   [ "$status" -eq 0 ]
   [ -x "$BATS_TEST_TMPDIR/cwd/rel/bin/move-claude" ]
-  [[ $output == *"Installing to $BATS_TEST_TMPDIR/cwd/rel/bin:"* ]]
+  [[ $output == *"Installing to $BATS_TEST_TMPDIR/cwd/rel/bin:"* ]] || false
 }
 
 @test "setup.sh: re-installing is safe and leaves no temp files" {
@@ -292,8 +303,8 @@ sourced_by() {
   [ "$status" -eq 0 ]
   run_setup --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"$PREFIX/move-claude (unchanged)"* ]]
-  [[ $output == *"$PREFIX/ferryhand (unchanged)"* ]]
+  [[ $output == *"$PREFIX/move-claude (unchanged)"* ]] || false
+  [[ $output == *"$PREFIX/ferryhand (unchanged)"* ]] || false
   cmp -s "$REPO/bin/move-claude" "$PREFIX/move-claude"
   cmp -s "$REPO/bin/ferryhand" "$PREFIX/ferryhand"
   [ -z "$(ls -A "$PREFIX" | grep '^\.' || true)" ] # temp files are .TOOL.XXXXXX
@@ -306,7 +317,7 @@ sourced_by() {
   chmod 0600 "$PREFIX/move-claude"
   run_setup --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"$PREFIX/move-claude (updated)"* ]]
+  [[ $output == *"$PREFIX/move-claude (updated)"* ]] || false
   cmp -s "$REPO/bin/move-claude" "$PREFIX/move-claude"
   is_windows || [ "$(perms_of "$PREFIX/move-claude")" = "-rwxr-xr-x" ]
 }
@@ -318,17 +329,17 @@ sourced_by() {
   chmod 0700 "$PREFIX/alpha"
   run_fake --prefix "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"setup.sh: warning: skipped $PREFIX/alpha: not installed by ferryhand (use --force to replace it)"* ]]
-  [[ $output == *"setup.sh: error: skipped 1 file(s)"* ]]
+  [[ $output == *"setup.sh: warning: skipped $PREFIX/alpha: not installed by ferryhand (use --force to replace it)"* ]] || false
+  [[ $output == *"setup.sh: error: skipped 1 file(s)"* ]] || false
   [[ $output != *"$PREFIX/alpha ("* ]] # no installed/updated line for it
   [[ $output != *"ok: alpha 0.1.0"* ]] # the foreign file is not run either
-  [[ $output != *"Done."* ]]
+  [[ $output != *"Done."* ]] || false
   [ "$(cat "$PREFIX/alpha")" = "$(printf '#!/bin/sh\necho somebody else')" ]
   is_windows || [ "$(perms_of "$PREFIX/alpha")" = "-rwx------" ]
   # The other tools are still installed and verified.
   [ -x "$PREFIX/beta" ]
-  [[ $output == *"$PREFIX/beta (installed)"* ]]
-  [[ $output == *"ok: beta 0.1.0"* ]]
+  [[ $output == *"$PREFIX/beta (installed)"* ]] || false
+  [[ $output == *"ok: beta 0.1.0"* ]] || false
 }
 
 @test "setup.sh skips a dangling symlink it did not install" {
@@ -338,7 +349,7 @@ sourced_by() {
   ln -s "$BATS_TEST_TMPDIR/nowhere" "$PREFIX/alpha"
   run_fake --prefix "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"skipped $PREFIX/alpha: not installed by ferryhand"* ]]
+  [[ $output == *"skipped $PREFIX/alpha: not installed by ferryhand"* ]] || false
   [ -L "$PREFIX/alpha" ]
 }
 
@@ -348,9 +359,9 @@ sourced_by() {
   printf '#!/bin/sh\necho somebody else\n' >"$PREFIX/alpha"
   run_fake --force --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output != *"skipped"* ]]
-  [[ $output == *"$PREFIX/alpha (updated)"* ]]
-  [[ $output == *"ok: alpha 0.1.0"* ]]
+  [[ $output != *"skipped"* ]] || false
+  [[ $output == *"$PREFIX/alpha (updated)"* ]] || false
+  [[ $output == *"ok: alpha 0.1.0"* ]] || false
   cmp -s "$FAKE/bin/alpha" "$PREFIX/alpha"
   is_windows || [ "$(perms_of "$PREFIX/alpha")" = "-rwxr-xr-x" ]
 }
@@ -363,39 +374,64 @@ sourced_by() {
   printf '#!/usr/bin/env bash\n# part of ferryhand (test fixture)\necho "alpha 0.2.0"\n' >"$FAKE/bin/alpha"
   run_fake --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output != *"skipped"* ]]
-  [[ $output == *"$PREFIX/alpha (updated)"* ]]
-  [[ $output == *"ok: alpha 0.2.0"* ]]
+  [[ $output != *"skipped"* ]] || false
+  [[ $output == *"$PREFIX/alpha (updated)"* ]] || false
+  [[ $output == *"ok: alpha 0.2.0"* ]] || false
   # A copy that matches bin/ byte for byte is ours even without the project name.
   printf '#!/bin/sh\necho "alpha 0.3.0"\n' >"$FAKE/bin/alpha"
   cp "$FAKE/bin/alpha" "$PREFIX/alpha"
   run_fake --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"$PREFIX/alpha (unchanged)"* ]]
+  [[ $output == *"$PREFIX/alpha (unchanged)"* ]] || false
 }
 
 @test "setup.sh on Git Bash skips a .cmd shim it did not install" {
   fake_windows
   mkdir -p "$PREFIX"
-  printf '@echo off\r\necho other\r\n' >"$PREFIX/move-claude.cmd"
+  local other="$BATS_TEST_TMPDIR/other.cmd"
+  printf '@echo off\r\necho other\r\n' >"$other"
+  cp "$other" "$PREFIX/move-claude.cmd"
   run_setup move-claude --prefix "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"skipped $PREFIX/move-claude.cmd: not installed by ferryhand"* ]]
-  [ "$(cat "$PREFIX/move-claude.cmd")" = "$(printf '@echo off\r\necho other\r')" ]
+  [[ $output == *"skipped $PREFIX/move-claude.cmd: not installed by ferryhand"* ]] || false
+  cmp -s "$other" "$PREFIX/move-claude.cmd"
   [ -x "$PREFIX/move-claude" ]
   run_setup move-claude --force --prefix "$PREFIX"
   [ "$status" -eq 0 ]
   grep -qF '%HERE%move-claude"' "$PREFIX/move-claude.cmd"
+  crlf_lines "$REPO/bin/move-claude.cmd" | cmp -s - "$PREFIX/move-claude.cmd"
+}
+
+# crlf_repo: a fake_repo with an LF tool, alpha, and a CRLF one, crlf.
+crlf_repo() {
+  fake_repo alpha crlf
+  printf '#!/usr/bin/env bash\r\necho "crlf 0.1.0"\r\n' >"$FAKE/bin/crlf"
+}
+
+# installed_with_lf: run_fake installed crlf_repo's tools with LF, and said so for crlf only.
+installed_with_lf() {
+  [ "$status" -eq 0 ]
+  [[ $output == *"bin/crlf has CRLF line endings; installing it with LF"* ]] || false
+  [[ $output != *"bin/alpha has CRLF"* ]] || false
+  printf '#!/usr/bin/env bash\necho "crlf 0.1.0"\n' | cmp -s - "$PREFIX/crlf"
+  cmp -s "$FAKE/bin/alpha" "$PREFIX/alpha"
+  [[ $output == *"ok: crlf 0.1.0"* ]] || false
 }
 
 @test "setup.sh installs a CRLF checkout with LF line endings" {
-  fake_repo crlf
-  printf '#!/usr/bin/env bash\r\necho "crlf 0.1.0"\r\n' >"$FAKE/bin/crlf"
+  crlf_repo
   run_fake --prefix "$PREFIX"
-  [ "$status" -eq 0 ]
-  [[ $output == *"CRLF line endings"* ]]
-  [ "$(grep -c $'\r' "$PREFIX/crlf")" -eq 0 ]
-  [[ $output == *"ok: crlf 0.1.0"* ]]
+  installed_with_lf
+}
+
+@test "setup.sh on Git Bash installs a CRLF checkout with LF line endings" {
+  fake_windows
+  crlf_repo
+  # Git for Windows' grep (and fake_windows' one) cannot see the CRs.
+  run grep -c "$(printf '\r')" "$FAKE/bin/crlf"
+  [ "$output" = "0" ]
+  run_fake --prefix "$PREFIX"
+  installed_with_lf
 }
 
 @test "setup.sh fails when an installed tool does not run" {
@@ -403,15 +439,15 @@ sourced_by() {
   printf '#!/usr/bin/env bash\necho "boom" >&2\nexit 3\n' >"$FAKE/bin/broken"
   run_fake --prefix "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"the installed broken does not run"* ]]
-  [[ $output == *"boom"* ]]
+  [[ $output == *"the installed broken does not run"* ]] || false
+  [[ $output == *"boom"* ]] || false
 }
 
 @test "setup.sh: a prefix that is a file is an error" {
   : >"$PREFIX"
   run_setup --prefix "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"not a directory"* ]]
+  [[ $output == *"not a directory"* ]] || false
 }
 
 @test "setup.sh: an unwritable prefix is an error, with no sudo" {
@@ -422,7 +458,7 @@ sourced_by() {
   run_setup --prefix "$PREFIX"
   chmod 0755 "$PREFIX"
   [ "$status" -eq 1 ]
-  [[ $output == *"cannot write to $PREFIX"* ]]
+  [[ $output == *"cannot write to $PREFIX"* ]] || false
   [ ! -e "$PREFIX/move-claude" ]
 }
 
@@ -434,8 +470,8 @@ sourced_by() {
   printf 'mine\n' >"$PREFIX/other-tool"
   run_setup --uninstall --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"removed $PREFIX/move-claude"* ]]
-  [[ $output == *"removed $PREFIX/ferryhand"* ]]
+  [[ $output == *"removed $PREFIX/move-claude"* ]] || false
+  [[ $output == *"removed $PREFIX/ferryhand"* ]] || false
   [ ! -e "$PREFIX/move-claude" ]
   [ ! -e "$PREFIX/move-claude.cmd" ]
   [ ! -e "$PREFIX/ferryhand" ]
@@ -443,7 +479,7 @@ sourced_by() {
   [ -f "$PREFIX/other-tool" ]
   run_setup --uninstall --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"nothing to remove"* ]]
+  [[ $output == *"nothing to remove"* ]] || false
 }
 
 @test "setup.sh --uninstall TOOL removes only that tool" {
@@ -462,7 +498,7 @@ sourced_by() {
   printf '@echo off\r\necho other\r\n' >"$PREFIX/move-claude.cmd"
   run_setup --uninstall --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"kept $PREFIX/move-claude: it was not installed by ferryhand"* ]]
+  [[ $output == *"kept $PREFIX/move-claude: it was not installed by ferryhand"* ]] || false
   [ -f "$PREFIX/move-claude" ]
   [ -f "$PREFIX/move-claude.cmd" ]
 }
@@ -482,7 +518,7 @@ sourced_by() {
   [ "$status" -eq 0 ]
   run_setup --uninstall --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [[ $output == *"$HOME/.zshrc still has the PATH line"* ]]
+  [[ $output == *"$HOME/.zshrc still has the PATH line"* ]] || false
   grep -qF "# Added by ferryhand setup.sh" "$HOME/.zshrc"
 }
 
@@ -491,16 +527,16 @@ sourced_by() {
 @test "setup.sh shows the PATH line when the prefix is not on PATH" {
   run_setup
   [ "$status" -eq 0 ]
-  [[ $output == *"$HOME/.local/bin is not on your PATH"* ]]
-  [[ $output == *"Add this line to $HOME/.zshrc:"* ]]
-  [[ $output == *'export PATH="$HOME/.local/bin:$PATH"'* ]]
+  [[ $output == *"$HOME/.local/bin is not on your PATH"* ]] || false
+  [[ $output == *"Add this line to $HOME/.zshrc:"* ]] || false
+  [[ $output == *'export PATH="$HOME/.local/bin:$PATH"'* ]] || false
 }
 
 @test "setup.sh says nothing to add when the prefix is on PATH" {
   PATH="$PREFIX/:$PATH" run_setup --prefix "$PREFIX" --yes
   [ "$status" -eq 0 ]
-  [[ $output == *"$PREFIX is on your PATH"* ]]
-  [[ $output == *"Done. Try: ferryhand --help"* ]]
+  [[ $output == *"$PREFIX is on your PATH"* ]] || false
+  [[ $output == *"Done. Try: ferryhand --help"* ]] || false
   rc_files_absent
 }
 
@@ -508,7 +544,7 @@ sourced_by() {
   for sh in zsh bash fish sh tcsh; do
     SHELL="/bin/$sh" run_setup --prefix "$PREFIX"
     [ "$status" -eq 0 ]
-    [[ $output == *"was not changed"* ]]
+    [[ $output == *"was not changed"* ]] || false
   done
   rc_files_absent
 }
@@ -517,26 +553,26 @@ sourced_by() {
   for sh in zsh bash fish sh tcsh; do
     SHELL="/bin/$sh" run_setup --yes --no-modify-path
     [ "$status" -eq 0 ]
-    [[ $output == *"Add this line to "* ]]
-    [[ $output == *"was not changed (--no-modify-path)"* ]]
-    [[ $output != *"added it to"* ]]
+    [[ $output == *"Add this line to "* ]] || false
+    [[ $output == *"was not changed (--no-modify-path)"* ]] || false
+    [[ $output != *"added it to"* ]] || false
   done
   rc_files_absent
   # An existing rc file is left byte for byte as it was.
   printf 'alias ll="ls -l"\n' >"$HOME/.zshrc"
   run_setup --yes --no-modify-path
   [ "$status" -eq 0 ]
-  [[ $output == *'export PATH="$HOME/.local/bin:$PATH"'* ]]
+  [[ $output == *'export PATH="$HOME/.local/bin:$PATH"'* ]] || false
   [ "$(cat "$HOME/.zshrc")" = 'alias ll="ls -l"' ]
 }
 
 @test "setup.sh --yes adds the PATH line exactly once" {
   run_setup --yes
   [ "$status" -eq 0 ]
-  [[ $output == *"added it to $HOME/.zshrc"* ]]
+  [[ $output == *"added it to $HOME/.zshrc"* ]] || false
   run_setup --yes
   [ "$status" -eq 0 ]
-  [[ $output == *"$HOME/.zshrc already adds it"* ]]
+  [[ $output == *"$HOME/.zshrc already adds it"* ]] || false
   [ "$(grep -c 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.zshrc")" -eq 1 ]
   [ "$(grep -c '# Added by ferryhand setup.sh' "$HOME/.zshrc")" -eq 1 ]
 }
@@ -557,7 +593,7 @@ sourced_by() {
   [ ! -e "$HOME/.zshrc" ]
   run_setup --uninstall
   [ "$status" -eq 0 ]
-  [[ $output == *"$ZDOTDIR/.zshrc still has the PATH line"* ]]
+  [[ $output == *"$ZDOTDIR/.zshrc still has the PATH line"* ]] || false
 }
 
 @test "setup.sh --yes uses \$HOME when ZDOTDIR and XDG_CONFIG_HOME are unset" {
@@ -580,12 +616,12 @@ sourced_by() {
   export XDG_CONFIG_HOME="$HOME/xdg"
   SHELL=/usr/bin/fish run_setup --yes
   [ "$status" -eq 0 ]
-  [[ $output == *"added it to $XDG_CONFIG_HOME/fish/config.fish"* ]]
+  [[ $output == *"added it to $XDG_CONFIG_HOME/fish/config.fish"* ]] || false
   [ "$(tail -n 1 "$XDG_CONFIG_HOME/fish/config.fish")" = 'fish_add_path "$HOME/.local/bin"' ]
   rc_files_absent
   run_setup --uninstall
   [ "$status" -eq 0 ]
-  [[ $output == *"$XDG_CONFIG_HOME/fish/config.fish still has the PATH line"* ]]
+  [[ $output == *"$XDG_CONFIG_HOME/fish/config.fish still has the PATH line"* ]] || false
 }
 
 @test "setup.sh --yes picks the bash startup file for the platform" {
@@ -615,16 +651,49 @@ sourced_by() {
   run_setup --yes --prefix "$dir"
   [ "$status" -eq 0 ]
   [ -x "$dir/move-claude" ]
-  [[ $output == *"Add $dir to PATH"* ]]
+  [[ $output == *"Add $dir to PATH"* ]] || false
   rc_files_absent
 }
 
-# fake_windows: make setup.sh see Git Bash, by putting a fake uname first on PATH.
+# fake_windows: make setup.sh see Git Bash, by putting first on PATH a fake uname, a
+# grep that drops the CRs of a CRLF file and, unless there is a real one, a cygpath.
 fake_windows() {
-  local bin="$BATS_TEST_TMPDIR/fake-windows"
+  local bin="$BATS_TEST_TMPDIR/fake-windows" real_grep
+  real_grep="$(command -v grep)"
   mkdir -p "$bin"
   printf '#!/bin/sh\necho MINGW64_NT-10.0-19045\n' >"$bin/uname"
-  chmod 0755 "$bin/uname"
+  # Git for Windows 2.56.1(2) and later ship MSYS2's grep 3.12, patched to read a file
+  # with CRLF line endings without any of its CRs (-U turns that off; setup.sh does not
+  # use it). This one hands such files to the real grep as CR-less copies.
+  {
+    printf '#!/bin/sh\nreal=%s tmp=%s\n' "'$real_grep'" "'$bin/grep-tmp'"
+    cat <<'EOF'
+cr="$(printf '\r')" n=0
+mkdir -p "$tmp"
+for arg do
+  if [ -f "$arg" ] && "$real" -q "$cr\$" "$arg"; then
+    n=$((n + 1))
+    tr -d '\r' <"$arg" >"$tmp/$$.$n"
+    arg="$tmp/$$.$n"
+  fi
+  set -- "$@" "$arg"
+  shift
+done
+"$real" "$@"
+status=$?
+rm -f "$tmp/$$".*
+exit "$status"
+EOF
+  } >"$bin/grep"
+  if ! command -v cygpath >/dev/null 2>&1; then
+    # Git Bash's cygpath -w gives a drive letter and backslashes, unlike the path setup.sh has.
+    cat >"$bin/cygpath" <<'EOF'
+#!/bin/sh
+[ "$#" -eq 2 ] && [ "$1" = -w ] || exit 1
+printf 'C:%s\n' "$2" | tr / '\\'
+EOF
+  fi
+  chmod 0755 "$bin"/*
   PATH="$bin:$PATH"
 }
 
@@ -632,13 +701,19 @@ fake_windows() {
   fake_windows
   run_setup --prefix "$PREFIX"
   [ "$status" -eq 0 ]
-  [ -f "$PREFIX/move-claude.cmd" ]
-  [[ $output == *"PowerShell and cmd"* ]]
+  crlf_lines "$REPO/bin/move-claude.cmd" | cmp -s - "$PREFIX/move-claude.cmd"
+  [[ $output == *"PowerShell and cmd"* ]] || false
   # The REG_EXPAND_SZ user Path must not be rewritten (that expands its %VARIABLES%).
-  [[ $output != *"SetEnvironmentVariable"* ]]
-  [[ $output == *".\\setup.ps1"* ]]
-  [[ $output == *"powershell -ExecutionPolicy Bypass -File \""*"setup.ps1\" -Prefix \"$PREFIX\""* ]]
-  [[ $output == *"rundll32 sysdm.cpl,EditEnvironmentVariables"* ]]
+  [[ $output != *"SetEnvironmentVariable"* ]] || false
+  [[ $output == *".\\setup.ps1"* ]] || false
+  # PowerShell gets Windows paths (C:\Users\RUNNER~1\...), not the /tmp/... of Git Bash.
+  local win_ps1 win_prefix
+  win_ps1="$(cygpath -w "$(cd "$REPO" && pwd -P)/setup.ps1")"
+  win_prefix="$(cygpath -w "$PREFIX")"
+  [ "$win_prefix" != "$PREFIX" ]
+  [[ $output == *"powershell -ExecutionPolicy Bypass -File \"$win_ps1\" -Prefix \"$win_prefix\""* ]] || false
+  [[ $output == *"once $win_prefix"* ]] || false
+  [[ $output == *"rundll32 sysdm.cpl,EditEnvironmentVariables"* ]] || false
 }
 
 @test "setup.sh on Git Bash does not print a command it cannot quote" {
@@ -646,6 +721,6 @@ fake_windows() {
   local dir="$BATS_TEST_TMPDIR/a%b"
   run_setup --prefix "$dir"
   [ "$status" -eq 0 ]
-  [[ $output == *"-File .\\setup.ps1 -Prefix <the folder above>"* ]]
-  [[ $output != *"-Prefix \"$dir\""* ]]
+  [[ $output == *"-File .\\setup.ps1 -Prefix <the folder above>"* ]] || false
+  [[ $output != *"-Prefix \"$dir\""* ]] || false
 }

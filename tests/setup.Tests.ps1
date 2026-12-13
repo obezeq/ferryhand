@@ -75,6 +75,17 @@ BeforeAll {
         return $result
     }
 
+    # Returns the stdout lines of Invoke-Setup as one line, for matching a
+    # Write-Warning message. The Windows PowerShell 5.1 console host prints
+    # warnings word-wrapped at the console width (120 columns on the GitHub
+    # runner), even into a pipe, so a warning that names a long path arrives
+    # split over two lines at a space; PowerShell 7 prints it on one line.
+    # Joining the lines with a space and collapsing each run of whitespace
+    # into one space undoes that wrap, and gives the same text under both.
+    function Join-Output([string[]] $Lines) {
+        return (@($Lines) -join ' ') -replace '\s+', ' '
+    }
+
     # Creates a fake checkout: setup.ps1 plus bin/alpha (CRLF + BOM),
     # bin/alpha.cmd (CRLF) and bin/beta (LF, no .cmd shim). Neither tool names
     # the project, so -Uninstall recognises them by their content.
@@ -515,7 +526,7 @@ Describe 'setup.ps1 behaviour' {
         Join-Path $script:Prefix 'beta.cmd' | Should -Not -Exist
         Join-Path $script:Prefix 'README.md' | Should -Not -Exist
         # Write-Warning output: the warning stream, not stderr.
-        ($result.Output -join "`n") | Should -Match 'beta\.cmd not found'
+        Join-Output $result.Output | Should -Match 'beta\.cmd not found'
     }
 
     It 'installs only the named tool' {
@@ -612,7 +623,7 @@ Describe 'setup.ps1 behaviour' {
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($foreign)) | Should -Be ([Convert]::ToBase64String($foreignBytes))
         Join-Path $script:Prefix 'alpha.cmd' | Should -Exist
         Join-Path $script:Prefix 'beta' | Should -Exist
-        ($result.Output -join "`n") | Should -Match ('skipped ' + [regex]::Escape($foreign) + ': not installed by ferryhand \(use -Force to replace it\)')
+        Join-Output $result.Output | Should -Match ('skipped ' + [regex]::Escape($foreign) + ': not installed by ferryhand \(use -Force to replace it\)')
         $result.Error | Should -Match 'skipped 1 file\(s\) that ferryhand did not install'
         $result.Error | Should -Match '-Force'
     }
@@ -626,7 +637,7 @@ Describe 'setup.ps1 behaviour' {
         $result.ExitCode | Should -Be 1
         [IO.File]::ReadAllText($foreign) | Should -Match "someone else's shim"
         Join-Path $script:Prefix 'alpha' | Should -Exist
-        ($result.Output -join "`n") | Should -Match 'skipped .*alpha\.cmd: not installed by ferryhand'
+        Join-Output $result.Output | Should -Match ('skipped ' + [regex]::Escape($foreign) + ': not installed by ferryhand \(use -Force to replace it\)')
     }
 
     It '-Force replaces files ferryhand did not install' {
@@ -683,9 +694,9 @@ Describe 'setup.ps1 behaviour' {
         Join-Path $script:Prefix 'alpha' | Should -Exist
         Join-Path $script:Prefix 'alpha.cmd' | Should -Exist
         Join-Path $script:Prefix 'beta' | Should -Not -Exist
-        $output = $result.Output -join "`n"
-        $output | Should -Match 'kept .*alpha: it was not installed by ferryhand'
-        $output | Should -Match 'kept .*alpha\.cmd: it was not installed by ferryhand'
+        $output = Join-Output $result.Output
+        $output | Should -Match ('kept ' + [regex]::Escape((Join-Path $script:Prefix 'alpha')) + ': it was not installed by ferryhand')
+        $output | Should -Match ('kept ' + [regex]::Escape((Join-Path $script:Prefix 'alpha.cmd')) + ': it was not installed by ferryhand')
     }
 
     It '-Uninstall of one tool keeps the others' {

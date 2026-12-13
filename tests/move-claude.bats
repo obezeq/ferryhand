@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 # Tests for bin/move-claude. Run: bats tests/   (MOVE_CLAUDE_BASH=/bin/bash for another bash)
+# Every [[ ]] assertion ends in "|| false": before Bash 4.1 (macOS /bin/bash is 3.2) a failing
+# [[ ]] does not trigger errexit, so bats would let it pass unless it is the last command.
 
 load test_helper
 
@@ -8,28 +10,28 @@ load test_helper
 @test "--version prints the version" {
   run_tool --version
   [ "$status" -eq 0 ]
-  [[ $output =~ ^move-claude\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+  [[ $output =~ ^move-claude\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || false
 }
 
 @test "--help shows usage and exits 0" {
   run_tool --help
   [ "$status" -eq 0 ]
-  [[ $output == *"Usage:"* ]]
-  [[ $output == *"--force"* ]]
-  [[ $output == *"MOVE_CLAUDE_BACKUP_DIR"* ]]
+  [[ $output == *"Usage:"* ]] || false
+  [[ $output == *"--force"* ]] || false
+  [[ $output == *"MOVE_CLAUDE_BACKUP_DIR"* ]] || false
 }
 
 @test "unknown option exits 2" {
   run_tool --bogus
   [ "$status" -eq 2 ]
-  [[ $output == *"unknown option: --bogus"* ]]
+  [[ $output == *"unknown option: --bogus"* ]] || false
 }
 
 @test "bad session ID exits 2" {
   make_account "$HOME/.claude"
   run_tool 'ab!cd' claude-e
   [ "$status" -eq 2 ]
-  [[ $output == *"not a session ID"* ]]
+  [[ $output == *"not a session ID"* ]] || false
   run_tool abc claude-e
   [ "$status" -eq 2 ]
 }
@@ -37,19 +39,19 @@ load test_helper
 @test "too many arguments exits 2" {
   run_tool "$ID1" claude-e claude extra
   [ "$status" -eq 2 ]
-  [[ $output == *"too many arguments"* ]]
+  [[ $output == *"too many arguments"* ]] || false
 }
 
 @test "missing destination exits 2" {
   run_tool "$ID1"
   [ "$status" -eq 2 ]
-  [[ $output == *"missing destination"* ]]
+  [[ $output == *"missing destination"* ]] || false
 }
 
 @test "invalid account name exits 2" {
   run_tool "$ID1" 'bad name'
   [ "$status" -eq 2 ]
-  [[ $output == *"invalid account name"* ]]
+  [[ $output == *"invalid account name"* ]] || false
   run_tool "$ID1" 'x;y'
   [ "$status" -eq 2 ]
 }
@@ -65,7 +67,7 @@ load test_helper
   make_session "$HOME/.claude" "$ID1"
   run_tool --
   [ "$status" -eq 0 ]
-  [[ $output == *"$ID1"* ]]
+  [[ $output == *"$ID1"* ]] || false
 }
 
 # ----------------------------------------------------------------------------- accounts
@@ -77,7 +79,7 @@ load test_helper
   make_account "$HOME/.config/claude"
   run_tool accounts
   [ "$status" -eq 0 ]
-  [[ $output == *"ACCOUNT"*"FOLDER"* ]]
+  [[ $output == *"ACCOUNT"*"FOLDER"* ]] || false
   echo "$output" | grep -E '^claude +~/\.claude +1 +claude$'
   echo "$output" | grep -E '^claude-e +~/\.claude-e +0 '
   echo "$output" | grep -E '^cc-work +~/\.cc-work +1 '
@@ -108,9 +110,9 @@ load test_helper
   : >"$HOME/.cache/projects/foo/notes.jsonl"
   run_tool accounts
   [ "$status" -eq 0 ]
-  [[ $output != *".cache"* ]]
-  [[ $output != *"~/.config "* ]]
-  [[ $output != *"config "* ]]
+  [[ $output != *".cache"* ]] || false
+  [[ $output != *"~/.config "* ]] || false
+  [[ $output != *"config "* ]] || false
 }
 
 @test "accounts: sorted by name in byte order, whatever the folder order or locale" {
@@ -135,7 +137,7 @@ load test_helper
 @test "accounts: no accounts at all exits 1" {
   run_tool accounts
   [ "$status" -eq 1 ]
-  [[ $output == *"no Claude Code accounts"* ]]
+  [[ $output == *"no Claude Code accounts"* ]] || false
 }
 
 # ----------------------------------------------------------------------------- list
@@ -150,7 +152,7 @@ load test_helper
   first=$(echo "$output" | grep -n "$ID3" | cut -d: -f1)
   second=$(echo "$output" | grep -n "$ID1" | cut -d: -f1)
   [ "$first" -lt "$second" ]
-  [[ $output == *'~/work/proj · "newer prompt"'* ]]
+  [[ $output == *'~/work/proj · "newer prompt"'* ]] || false
   echo "$output" | grep -E "^2026-01-01 00:00  claude +$ID1"
 }
 
@@ -162,7 +164,7 @@ load test_helper
   [ "$status" -eq 0 ]
   [ "$(echo "$output" | grep -c " $ID1\$")" -eq 1 ]
   echo "$output" | grep -E "claude-e +$ID1"
-  [[ $output == *"(older copy in: claude)"* ]]
+  [[ $output == *"(older copy in: claude)"* ]] || false
 }
 
 @test "list -n 1 shows only the newest conversation" {
@@ -171,8 +173,8 @@ load test_helper
   make_session "$HOME/.claude" "$ID3"
   run_tool list -n 1
   [ "$status" -eq 0 ]
-  [[ $output == *"$ID3"* ]]
-  [[ $output != *"$ID1"* ]]
+  [[ $output == *"$ID3"* ]] || false
+  [[ $output != *"$ID1"* ]] || false
 }
 
 @test "list: an open conversation is marked [OPEN]" {
@@ -181,7 +183,7 @@ load test_helper
   open_session "$HOME/.claude" "$ID1"
   run_tool list
   [ "$status" -eq 0 ]
-  [[ $output == *"$ID1  [OPEN]"* ]]
+  [[ $output == *"$ID1  [OPEN]"* ]] || false
 }
 
 # ----------------------------------------------------------------------------- move: basics
@@ -192,9 +194,9 @@ load test_helper
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
   cmp "$(transcript "$HOME/.claude" "$ID1")" "$(transcript "$HOME/.claude-e" "$ID1")"
-  [[ $output == *"From:         claude   ->   To: claude-e"* ]]
-  [[ $output == *"conversation (2 lines)"* ]]
-  [[ $output == *"--resume $ID1"* ]]
+  [[ $output == *"From:         claude   ->   To: claude-e"* ]] || false
+  [[ $output == *"conversation (2 lines)"* ]] || false
+  [[ $output == *"--resume $ID1"* ]] || false
   # the source is untouched and nothing was backed up
   [ "$(backup_count)" -eq 0 ]
 }
@@ -205,7 +207,7 @@ load test_helper
   run_tool "$ID1" claude
   [ "$status" -eq 0 ]
   cmp "$(transcript "$HOME/.claude-e" "$ID1")" "$(transcript "$HOME/.claude" "$ID1")"
-  [[ $output == *"  claude --resume $ID1"* ]]
+  [[ $output == *"  claude --resume $ID1"* ]] || false
 }
 
 @test "move by unique ID prefix" {
@@ -232,8 +234,8 @@ load test_helper
   run_tool "$ID1" ce
   [ "$status" -eq 0 ]
   [ -f "$(transcript "$HOME/.claude-e" "$ID1")" ]
-  [[ $output == *"To: ce"* ]]
-  [[ $output == *"  ce --resume $ID1"* ]]
+  [[ $output == *"To: ce"* ]] || false
+  [[ $output == *"  ce --resume $ID1"* ]] || false
 }
 
 @test "move to ~/.claude-e given as a path" {
@@ -251,7 +253,7 @@ load test_helper
   run_tool "$ID1" "$dir"
   [ "$status" -eq 0 ]
   [ -f "$(transcript "$dir" "$ID1")" ]
-  [[ $output == *"CLAUDE_CONFIG_DIR=\"$dir\" claude --resume $ID1"* ]]
+  [[ $output == *"CLAUDE_CONFIG_DIR=\"$dir\" claude --resume $ID1"* ]] || false
 }
 
 @test "move: counts are singular for one item" {
@@ -263,9 +265,9 @@ load test_helper
   make_account "$HOME/.claude-e"
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"conversation (1 line)"* ]]
-  [[ $output == *"project memory (1 file new or updated)"* ]]
-  [[ $output == *"/rewind checkpoints (1 file)"* ]]
+  [[ $output == *"conversation (1 line)"* ]] || false
+  [[ $output == *"project memory (1 file new or updated)"* ]] || false
+  [[ $output == *"/rewind checkpoints (1 file)"* ]] || false
 }
 
 @test "move: counts are plural for several items" {
@@ -275,8 +277,8 @@ load test_helper
   make_account "$HOME/.claude-e"
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"conversation (2 lines)"* ]]
-  [[ $output == *"subagents and saved results (2 files)"* ]]
+  [[ $output == *"conversation (2 lines)"* ]] || false
+  [[ $output == *"subagents and saved results (2 files)"* ]] || false
 }
 
 @test "move copies subagents" {
@@ -286,7 +288,7 @@ load test_helper
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
   [ -f "$(dirname "$(transcript "$HOME/.claude-e" "$ID1")")/$ID1/subagents/agent-a1.jsonl" ]
-  [[ $output == *"subagents and saved results (1 file)"* ]]
+  [[ $output == *"subagents and saved results (1 file)"* ]] || false
 }
 
 @test "move merges memory: new files copied, MEMORY.md keeps both sides' entries" {
@@ -308,7 +310,7 @@ load test_helper
   grep -qF '(a.md)' "$d/MEMORY.md"
   grep -qF '(b.md)' "$d/MEMORY.md"
   [ "$(grep -c '^# Memory' "$d/MEMORY.md")" -eq 1 ]
-  [[ $output == *"project memory (2 files new or updated)"* ]]
+  [[ $output == *"project memory (2 files new or updated)"* ]] || false
   # the previous destination index is backed up
   [ "$(find "$BACKUPS" -name MEMORY.md | wc -l | tr -d ' ')" -eq 1 ]
 }
@@ -336,7 +338,7 @@ load test_helper
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
   [ -f "$HOME/.claude-e/file-history/$ID1/abc123@v1" ]
-  [[ $output == *"/rewind checkpoints"* ]]
+  [[ $output == *"/rewind checkpoints"* ]] || false
 }
 
 @test "move copies tasks without the .lock file" {
@@ -348,7 +350,7 @@ load test_helper
   [ -f "$HOME/.claude-e/tasks/$ID1/1.json" ]
   [ ! -e "$HOME/.claude-e/tasks/$ID1/.lock" ]
   [ -e "$HOME/.claude/tasks/$ID1/.lock" ]
-  [[ $output == *"task list"* ]]
+  [[ $output == *"task list"* ]] || false
 }
 
 @test "move copies plans referenced by slug and by plans/ path" {
@@ -362,7 +364,7 @@ load test_helper
   [ -f "$HOME/.claude-e/plans/happy-blue-fox.md" ]
   [ -f "$HOME/.claude-e/plans/other-plan.md" ]
   [ ! -e "$HOME/.claude-e/plans/unrelated.md" ]
-  [[ $output == *"plans (2)"* ]]
+  [[ $output == *"plans (2)"* ]] || false
 }
 
 @test "move copies a plan referenced only by slug" {
@@ -383,10 +385,10 @@ load test_helper
   printf '{"display":"existing","sessionId":"%s"}' "$ID3" >"$HOME/.claude-e/history.jsonl" # no final newline
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"prompt history (2)"* ]]
+  [[ $output == *"prompt history (2)"* ]] || false
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output != *"prompt history"* ]]
+  [[ $output != *"prompt history"* ]] || false
   [ "$(grep -c "\"sessionId\":\"$ID1\"" "$HOME/.claude-e/history.jsonl")" -eq 2 ]
   [ "$(grep -c 'other session' "$HOME/.claude-e/history.jsonl")" -eq 0 ]
   [ "$(wc -l <"$HOME/.claude-e/history.jsonl" | tr -d ' ')" -eq 3 ]
@@ -414,9 +416,9 @@ load test_helper
   [ "$status" -eq 0 ]
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"conversation: already identical in the destination"* ]]
-  [[ $output == *"project memory: already up to date"* ]]
-  [[ $output != *"backed up"* ]]
+  [[ $output == *"conversation: already identical in the destination"* ]] || false
+  [[ $output == *"project memory: already up to date"* ]] || false
+  [[ $output != *"backed up"* ]] || false
   [ "$(backup_count)" -eq 0 ]
 }
 
@@ -442,7 +444,7 @@ load test_helper
   [ "$status" -eq 0 ]
   [ ! -e "$dup" ]
   [ -f "$(transcript "$HOME/.claude-e" "$ID1")" ]
-  [[ $output == *"moved aside an old duplicate"* ]]
+  [[ $output == *"moved aside an old duplicate"* ]] || false
   [ "$(find "$BACKUPS" -name "$ID1.jsonl" | wc -l | tr -d ' ')" -eq 1 ]
 }
 
@@ -454,9 +456,9 @@ load test_helper
   make_account "$HOME/.claude-e"
   run_tool 11111111 claude-e
   [ "$status" -eq 1 ]
-  [[ $output == *"matches several conversations"* ]]
-  [[ $output == *"$ID1"* ]]
-  [[ $output == *"$ID2"* ]]
+  [[ $output == *"matches several conversations"* ]] || false
+  [[ $output == *"$ID1"* ]] || false
+  [[ $output == *"$ID2"* ]] || false
   [ ! -d "$HOME/.claude-e/projects/$SESSION_PROJ" ]
 }
 
@@ -465,7 +467,7 @@ load test_helper
   make_account "$HOME/.claude-e"
   run_tool deadbeef claude-e
   [ "$status" -eq 1 ]
-  [[ $output == *"no conversation with ID 'deadbeef'"* ]]
+  [[ $output == *"no conversation with ID 'deadbeef'"* ]] || false
 }
 
 @test "a newer copy in the destination is not overwritten" {
@@ -474,7 +476,7 @@ load test_helper
   make_session "$HOME/.claude-e" "$ID1" "$HOME/work/proj" "continued in e"
   run_tool "$ID1" claude-e "$HOME/.claude"
   [ "$status" -eq 1 ]
-  [[ $output == *"is NEWER than"* ]]
+  [[ $output == *"is NEWER than"* ]] || false
   grep -q "continued in e" "$(transcript "$HOME/.claude-e" "$ID1")"
 }
 
@@ -488,9 +490,9 @@ load test_helper
   local bk
   bk=$(find "$BACKUPS" -name "$ID1.jsonl")
   [ -n "$bk" ]
-  [[ $bk == "$BACKUPS"/*-11111111.*/claude-e/projects/*/"$ID1.jsonl" ]]
+  [[ $bk == "$BACKUPS"/*-11111111.*/claude-e/projects/*/"$ID1.jsonl" ]] || false
   grep -q "continued in e" "$bk"
-  [[ $output == *"backed up in ~/.local/state/ferryhand/move-claude/backups/"* ]]
+  [[ $output == *"backed up in ~/.local/state/ferryhand/move-claude/backups/"* ]] || false
 }
 
 @test "--force backs up into MOVE_CLAUDE_BACKUP_DIR when set" {
@@ -524,7 +526,7 @@ load test_helper
   open_session "$HOME/.claude" "$ID1"
   run_tool "$ID1" claude-e
   [ "$status" -eq 1 ]
-  [[ $output == *"OPEN in claude"* ]]
+  [[ $output == *"OPEN in claude"* ]] || false
   [ ! -e "$(transcript "$HOME/.claude-e" "$ID1")" ]
 }
 
@@ -535,7 +537,7 @@ load test_helper
   open_session "$HOME/.claude-e" "$ID1"
   run_tool "$ID1" claude-e
   [ "$status" -eq 1 ]
-  [[ $output == *"OPEN in claude-e"* ]]
+  [[ $output == *"OPEN in claude-e"* ]] || false
 }
 
 @test "--force copies an open conversation" {
@@ -563,7 +565,7 @@ load test_helper
   make_session "$HOME/.claude" "$ID1"
   run_tool "$ID1" claude-new
   [ "$status" -eq 1 ]
-  [[ $output == *"re-run with --yes"* ]]
+  [[ $output == *"re-run with --yes"* ]] || false
   [ ! -e "$HOME/.claude-new" ]
   [ ! -e "$HOME/.local" ]
 }
@@ -574,9 +576,9 @@ load test_helper
   [ "$status" -eq 0 ]
   [ -f "$(transcript "$HOME/.claude-new" "$ID1")" ]
   is_windows || [ "$(perms_of "$HOME/.claude-new")" = "drwx------" ]
-  [[ $output == *"(new account)"* ]]
-  [[ $output == *"/login"* ]]
-  [[ $output == *"alias claude-new='CLAUDE_CONFIG_DIR=\"\$HOME/.claude-new\" claude'"* ]]
+  [[ $output == *"(new account)"* ]] || false
+  [[ $output == *"/login"* ]] || false
+  [[ $output == *"alias claude-new='CLAUDE_CONFIG_DIR=\"\$HOME/.claude-new\" claude'"* ]] || false
 }
 
 @test "alias tip for a new account in a nested folder is a valid alias" {
@@ -598,7 +600,7 @@ load test_helper
   printf '%s\n' 'alias zz='"'"'CLAUDE_CONFIG_DIR="$HOME/.cc-work" claude'"'" >"$HOME/.zshrc"
   run_tool --yes "$ID1" claude-new
   [ "$status" -eq 0 ]
-  [[ $output == *"Existing accounts:"* ]]
+  [[ $output == *"Existing accounts:"* ]] || false
   [ "$(echo "$output" | sed -n '/^Existing accounts:/,/^$/p' | awk 'NR > 1 && NF { print $1 }' | tr '\n' ' ')" = "claude claude-e zz " ]
 }
 
@@ -607,11 +609,20 @@ load test_helper
   mkdir "$HOME/.claude-e"
   run_tool "$ID1" claude-e
   [ "$status" -eq 1 ]
-  [[ $output == *"--yes"* ]]
+  [[ $output == *"--yes"* ]] || false
   run_tool -y "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"(new account)"* ]]
+  [[ $output == *"(new account)"* ]] || false
   [ -f "$(transcript "$HOME/.claude-e" "$ID1")" ]
+}
+
+@test "a new account is created with a BSD / macOS chmod (no '--' after the mode)" {
+  fake_bsd_chmod
+  make_session "$HOME/.claude" "$ID1"
+  run_tool --yes "$ID1" claude-new
+  [ "$status" -eq 0 ]
+  [ -f "$(transcript "$HOME/.claude-new" "$ID1")" ]
+  is_windows || [ "$(perms_of "$HOME/.claude-new")" = "drwx------" ]
 }
 
 @test "an existing non-Claude folder (~/.config) is refused and left untouched" {
@@ -619,7 +630,7 @@ load test_helper
   mkdir -p "$HOME/.config/foo"
   run_tool --yes --force "$ID1" '~/.config'
   [ "$status" -eq 1 ]
-  [[ $output == *"not a Claude Code account folder"* ]]
+  [[ $output == *"not a Claude Code account folder"* ]] || false
   [ ! -e "$HOME/.config/projects" ]
   [ "$(find "$HOME/.config" | wc -l | tr -d ' ')" -eq 2 ]
   run_tool --yes "$ID1" config
@@ -649,14 +660,14 @@ load test_helper
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
   grep -q '"lastPrompt":"from work"' "$(transcript "$HOME/.claude-e" "$ID1")"
-  [[ $output == *"another copy is also in claude; using the newest one, from cc-work"* ]]
+  [[ $output == *"another copy is also in claude; using the newest one, from cc-work"* ]] || false
 }
 
 @test "source equal to destination exits 2" {
   make_session "$HOME/.claude" "$ID1"
   run_tool "$ID1" claude '~/.claude'
   [ "$status" -eq 2 ]
-  [[ $output == *"same account"* ]]
+  [[ $output == *"same account"* ]] || false
 }
 
 @test "a source that does not hold the conversation exits 1" {
@@ -665,7 +676,7 @@ load test_helper
   make_account "$HOME/.cc-work"
   run_tool "$ID1" claude-e cc-work
   [ "$status" -eq 1 ]
-  [[ $output == *"not in cc-work"* ]]
+  [[ $output == *"not in cc-work"* ]] || false
 }
 
 @test "a conversation only in the destination exits 0 with 'already in'" {
@@ -673,7 +684,7 @@ load test_helper
   make_account "$HOME/.claude"
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
-  [[ $output == *"already in claude-e and in no other account"* ]]
+  [[ $output == *"already in claude-e and in no other account"* ]] || false
 }
 
 @test "the same account reached through a symlink is not treated as a second account" {
@@ -715,6 +726,102 @@ load test_helper
   [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME/repo")/root.md")" = "root memory" ]
 }
 
+# ----------------------------------------------------------------------------- HOME through a symlink
+# On macOS the temp folder (and so a test HOME) is under /var -> /private/var; on Windows
+# runners it is under C:/Users/RUNNER~1 (a short name of runneradmin). Paths are then seen in
+# two forms: the one the user (and Claude Code's recorded "cwd") uses, and the physical one.
+
+@test "HOME through a symlink: list and accounts abbreviate both forms of HOME to ~" {
+  set_home_via_link var private/var
+  make_session "$HOME/.claude" "$ID1" "$HOME/work/proj" "logical prompt"
+  make_old "$SESSION_FILE"
+  make_session "$HOME/.claude-e" "$ID3" "$HOME_REAL/work/other" "physical prompt"
+  run_tool list
+  [ "$status" -eq 0 ]
+  [[ $output == *'~/work/proj · "logical prompt"'* ]] || false
+  [[ $output == *'~/work/other · "physical prompt"'* ]] || false
+  run_tool accounts
+  [ "$status" -eq 0 ]
+  echo "$output" | grep -E '^claude-e +~/\.claude-e +1 +CLAUDE_CONFIG_DIR="\$HOME/\.claude-e" claude$'
+  echo "$output" | grep -E '^claude +~/\.claude +1 +claude$'
+}
+
+@test "HOME through a symlink: a destination outside HOME is shown as it was given" {
+  set_home_via_link var private/var
+  local dir="$BATS_TEST_TMPDIR/links/var/accounts/work"
+  make_session "$HOME/.claude" "$ID1"
+  make_account "$dir"
+  run_tool "$ID1" "$dir"
+  [ "$status" -eq 0 ]
+  [ -f "$(transcript "$dir" "$ID1")" ]
+  [[ $output != *"$(cd -P -- "$dir" && pwd -P)"* ]] || false
+  [[ $output == *"CLAUDE_CONFIG_DIR=\"$dir\" claude --resume $ID1"* ]] || false
+}
+
+@test "HOME through a symlink: a new account under ~ gets ~ paths and the alias tip" {
+  set_home_via_link RUNNER~1 runneradmin
+  make_session "$HOME/.claude" "$ID1"
+  run_tool --yes "$ID1" claude-new
+  [ "$status" -eq 0 ]
+  [ -f "$(transcript "$HOME/.claude-new" "$ID1")" ]
+  [[ $output != *runneradmin* ]] || false
+  [[ $output == *"no folder at ~/.claude-new"* ]] || false
+  [[ $output == *"alias claude-new='CLAUDE_CONFIG_DIR=\"\$HOME/.claude-new\" claude'"* ]] || false
+}
+
+@test "HOME through a symlink: git root memory is found under the recorded path and the physical one" {
+  command -v git >/dev/null || skip "git not installed"
+  set_home_via_link var private/var
+  git init -q "$HOME/repo"
+  mkdir -p "$HOME/repo/sub"
+  make_session "$HOME/.claude" "$ID1" "$HOME/repo/sub"
+  add_memory "$HOME/.claude" root.md "root memory" "$HOME/repo"
+  add_memory "$HOME/.claude" real.md "physical memory" "$HOME_REAL/repo"
+  make_account "$HOME/.claude-e"
+  run_tool "$ID1" claude-e
+  [ "$status" -eq 0 ]
+  [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME/repo")/root.md")" = "root memory" ]
+  [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME_REAL/repo")/real.md")" = "physical memory" ]
+}
+
+@test "HOME through a short-name link: main repository memory is copied for a git worktree" {
+  command -v git >/dev/null || skip "git not installed"
+  set_home_via_link RUNNER~1 runneradmin
+  git init -q "$HOME/repo"
+  git -C "$HOME/repo" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+  git -C "$HOME/repo" worktree add -q "$HOME/wt" 2>/dev/null
+  make_session "$HOME/.claude" "$ID1" "$HOME/wt"
+  add_memory "$HOME/.claude" root.md "root memory" "$HOME/repo"
+  make_account "$HOME/.claude-e"
+  run_tool "$ID1" claude-e
+  [ "$status" -eq 0 ]
+  [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME/repo")/root.md")" = "root memory" ]
+  [ ! -e "$(memdir "$HOME/.claude-e" "$HOME_REAL/repo")" ]
+}
+
+@test "HOME through a symlink: a session recorded under the physical path gets the root memory" {
+  command -v git >/dev/null || skip "git not installed"
+  set_home_via_link var private/var
+  git init -q "$HOME/repo"
+  mkdir -p "$HOME/repo/sub"
+  make_session "$HOME/.claude" "$ID1" "$HOME_REAL/repo/sub"
+  add_memory "$HOME/.claude" root.md "root memory" "$HOME_REAL/repo"
+  make_account "$HOME/.claude-e"
+  run_tool "$ID1" claude-e
+  [ "$status" -eq 0 ]
+  [ "$(cat "$(memdir "$HOME/.claude-e" "$HOME_REAL/repo")/root.md")" = "root memory" ]
+}
+
+@test "a ~/.claude that is a symlink to another folder is still the default account" {
+  make_session "$HOME/dotfiles/claude" "$ID1"
+  ln -s "$HOME/dotfiles/claude" "$HOME/.claude"
+  [ -L "$HOME/.claude" ] || skip "symlinks are not available"
+  run_tool accounts
+  [ "$status" -eq 0 ]
+  echo "$output" | grep -E '^claude +~/\.claude +1 +claude$'
+  [[ $output != *dotfiles* ]] || false
+}
+
 # ----------------------------------------------------------------------------- awkward paths
 
 @test "full move with spaces in HOME" {
@@ -731,7 +838,7 @@ load test_helper
   echo "$output" | grep -E '^claude-e +~/\.claude-e'
   run_tool list
   [ "$status" -eq 0 ]
-  [[ $output == *'~/work/proj'* ]]
+  [[ $output == *'~/work/proj'* ]] || false
   run_tool "$ID1" claude-e
   [ "$status" -eq 0 ]
   local p
@@ -742,5 +849,5 @@ load test_helper
   [ -f "$HOME/.claude-e/tasks/$ID1/1.json" ]
   [ -f "$HOME/.claude-e/file-history/$ID1/abc123@v1" ]
   grep -q "$ID1" "$HOME/.claude-e/history.jsonl"
-  [[ $output == *"cd \"$(native "$HOME/work/proj")\""* ]]
+  [[ $output == *"cd \"$(native "$HOME/work/proj")\""* ]] || false
 }

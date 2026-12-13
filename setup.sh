@@ -370,7 +370,10 @@ install_file() {
 
 INSTALLED=() # the tools now in PREFIX from this copy of ferryhand
 for t in "${TOOLS[@]}"; do
-  if grep -q $'\r' "$BIN_DIR/$t"; then
+  # tr and cmp see the bytes as they are. grep does not on Git Bash: since Git for
+  # Windows 2.56.1(2), its grep drops every CR from a file with CRLF line endings.
+  # shellcheck disable=SC2094 # both only read the file
+  if ! tr -d '\r' <"$BIN_DIR/$t" | cmp -s - "$BIN_DIR/$t"; then
     info "bin/$t has CRLF line endings; installing it with LF"
   fi
   install_file "$BIN_DIR/$t" "$PREFIX/$t" lf "$t"

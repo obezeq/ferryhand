@@ -18,6 +18,12 @@ readonly VERSION="1.0.0"
 readonly PROG="move-claude"
 
 BACKUP_ROOT="" # set in main(), once HOME is known to be valid
+# HOME is kept in the form the user knows (symlinks kept) for everything shown; HOME_PHYS is
+# its physical form (symlinks resolved), which account folders are compared in. They differ
+# when HOME is reached through a symlink (macOS: /var -> /private/var) or a short name.
+HOME_PHYS=""
+HOME_FORMS=() # every form of HOME that tilde() abbreviates to ~
+DEFAULT_ACCOUNT="" # physical form of ~/.claude (it may be a symlink to another folder)
 FORCE=0
 ASSUME_YES=0
 LIST_LIMIT=15
@@ -123,6 +129,42 @@ posix_path() {
 # Physical absolute path of an existing folder (symlinks resolved, so one folder = one account).
 abs_dir() { (cd -P -- "$1" 2>/dev/null && pwd -P); }
 
+# Absolute path of an existing folder as reached (symlinks kept, . and .. resolved): for display.
+logical_dir() { (cd -L -- "$1" 2>/dev/null && pwd -L); }
+
+# Lexically clean a path: drop empty and . parts, apply .. (keeps a leading / or C:).
+clean_path() {
+  local IFS=/ part out="" lead=""
+  local -a parts=()
+  if [[ $1 == /* ]]; then lead=/; fi
+  read -r -a parts <<<"$1" || true
+  for part in ${parts[@]+"${parts[@]}"}; do
+    case $part in
+      '' | .) ;;
+      ..) out=${out%/*} ;;
+      *) out="$out/$part" ;;
+    esac
+  done
+  printf '%s\n' "$lead${out#/}"
+}
+
+# rebase_path FROM TO PATH: FROM and TO are two forms of one folder (e.g. git's and the one
+# Claude Code recorded). Their common trailing part is dropped; what is left of FROM is a
+# head that is swapped for what is left of TO in PATH. Fails if PATH is not under that head.
+#   rebase_path /private/var/t/repo/sub /var/t/repo/sub /private/var/t/repo -> /var/t/repo
+rebase_path() {
+  local from=$1 to=$2
+  while [[ -n $from && -n $to && $from == */* && $to == */* && ${from##*/} == "${to##*/}" ]]; do
+    from=${from%/*}
+    to=${to%/*}
+  done
+  case $3 in
+    "$from") printf '%s\n' "$to" ;;
+    "$from"/*) printf '%s\n' "$to${3#"$from"}" ;;
+    *) return 1 ;;
+  esac
+}
+
 # ~, ~/x, $HOME/x and ${HOME}/x -> absolute; trailing slash removed.
 # shellcheck disable=SC2016,SC2088 # the quoted ~ and $HOME are literal patterns on purpose
 expand_home() {
@@ -147,6 +189,48 @@ contains() { # contains NEEDLE [ITEMS...]
     if [[ $item == "$needle" ]]; then return 0; fi
   done
   return 1
+}
+
+# ----------------------------------------------------------------------------- display forms
+# Account folders are kept physical (one folder = one account, whatever symlink leads to it).
+# For display, each one remembers the form it was reached by (the path the user gave, or the
+# folder found under ~), so messages show /var/x rather than /private/var/x. Parallel arrays
+# because Bash 3.2 has no associative arrays.
+
+SHOWN_PHYS=()
+SHOWN_AS=()
+
+# remember_shown PHYS FORM [replace]: show folder PHYS as FORM. The first form wins, unless
+# "replace" is given (a path the user typed wins over one found by a scan).
+remember_shown() {
+  local i
+  for ((i = 0; i < ${#SHOWN_PHYS[@]}; i++)); do
+    if [[ ${SHOWN_PHYS[i]} == "$1" ]]; then
+      if [[ ${3:-} == replace ]]; then SHOWN_AS[i]=$2; fi
+      return 0
+    fi
+  done
+  SHOWN_PHYS+=("$1")
+  SHOWN_AS+=("$2")
+}
+
+# remember_dir PATH PHYS: show PHYS (the physical form of the existing folder PATH) as PATH.
+remember_dir() {
+  local form
+  form=$(logical_dir "$1") || form=$2
+  remember_shown "$2" "$form" "${3:-}"
+}
+
+shown_path() { # physical folder -> the form to show
+  local i p=$1
+  for ((i = 0; i < ${#SHOWN_PHYS[@]}; i++)); do
+    if [[ ${SHOWN_PHYS[i]} == "$p" ]]; then
+      printf '%s\n' "${SHOWN_AS[i]}"
+      return 0
+    fi
+  done
+  case $p in "$HOME_PHYS" | "$HOME_PHYS"/*) p=$HOME${p#"$HOME_PHYS"} ;; esac
+  printf '%s\n' "$p"
 }
 
 # ----------------------------------------------------------------------------- aliases
@@ -175,8 +259,11 @@ load_aliases() {
       fi
       [[ -n $name && -n $dir ]] || continue
       if contains "$name" ${ALIAS_NAMES[@]+"${ALIAS_NAMES[@]}"}; then continue; fi
-      dir=$(expand_home "$dir")
-      if abs=$(abs_dir "$(posix_path "$dir")"); then dir=$abs; fi
+      dir=$(posix_path "$(expand_home "$dir")")
+      if abs=$(abs_dir "$dir"); then
+        remember_dir "$dir" "$abs"
+        dir=$abs
+      fi
       ALIAS_NAMES+=("$name")
       ALIAS_DIRS+=("$dir")
     done < <(sed -nE \
@@ -225,9 +312,14 @@ is_account() {
   return 1
 }
 
+# Is this (physical) folder the default account, ~/.claude?
+is_default_account() {
+  [[ $1 == "$DEFAULT_ACCOUNT" || $1 == "$HOME_PHYS/.claude" ]]
+}
+
 # Usable as a destination: an account, or a folder Claude Code has already set up.
 is_claude_dir() {
-  is_account "$1" || has_claude_marker "$1" || [[ $1 == "$HOME/.claude" ]]
+  is_account "$1" || has_claude_marker "$1" || is_default_account "$1"
 }
 
 is_empty_dir() {
@@ -245,9 +337,13 @@ load_accounts() {
     ${ALIAS_DIRS[@]+"${ALIAS_DIRS[@]}"}; do
     d=${d%/}
     case ${d##*/} in . | ..) continue ;; esac
-    abs=$(abs_dir "$(posix_path "$d")") || continue
+    d=$(posix_path "$d")
+    abs=$(abs_dir "$d") || continue
     if contains "$abs" ${ACCOUNTS[@]+"${ACCOUNTS[@]}"}; then continue; fi
-    if is_account "$abs"; then ACCOUNTS+=("$abs"); fi
+    if is_account "$abs"; then
+      ACCOUNTS+=("$abs")
+      remember_dir "$d" "$abs"
+    fi
   done
   sort_accounts
 }
@@ -272,15 +368,16 @@ sort_accounts() {
   ACCOUNTS=("${sorted[@]}")
 }
 
-# Short name: shown in lists and accepted back as <dest>/<source>.
+# Short name of an account (physical folder): shown in lists and accepted back as <dest>/<source>.
 # shellcheck disable=SC2088 # "~/" is printed literally
 display_name() {
-  local d=$1 a
-  if [[ $d == "$HOME/.claude" ]]; then
+  local d a
+  if is_default_account "$1"; then
     echo claude
-  elif a=$(alias_of_dir "$d"); then
+  elif a=$(alias_of_dir "$1"); then
     printf '%s\n' "$a"
   else
+    d=$(shown_path "$1")
     case $d in
       "$HOME"/.*/*) printf '~/%s\n' "${d#"$HOME"/}" ;;
       "$HOME"/.*) printf '%s\n' "${d#"$HOME"/.}" ;;
@@ -292,12 +389,13 @@ display_name() {
 # Command that opens Claude Code with this account.
 # shellcheck disable=SC2016 # "$HOME" is printed literally for the user to paste
 open_cmd() {
-  local d=$1 a
-  if [[ $d == "$HOME/.claude" ]]; then
+  local d a
+  if is_default_account "$1"; then
     echo claude
-  elif a=$(alias_of_dir "$d"); then
+  elif a=$(alias_of_dir "$1"); then
     printf '%s\n' "$a"
   else
+    d=$(shown_path "$1")
     case $d in
       "$HOME"/*) printf 'CLAUDE_CONFIG_DIR="$HOME/%s" claude\n' "${d#"$HOME"/}" ;;
       *) printf 'CLAUDE_CONFIG_DIR="%s" claude\n' "$d" ;;
@@ -305,13 +403,28 @@ open_cmd() {
   fi
 }
 
+# /home/me/x -> ~/x (display only), whichever form of HOME the path is in: the user's, the
+# physical one, or (Windows) the native C:/... one.
 # shellcheck disable=SC2088 # "~" is printed literally
-tilde() { # /home/me/x -> ~/x (display only)
-  case $1 in
-    "$HOME" | "$HOME"/*) printf '~%s\n' "${1#"$HOME"}" ;;
-    *) printf '%s\n' "$1" ;;
-  esac
+tilde() {
+  local h p=$1
+  if ((IS_WINDOWS)); then p=$(native_path "$1"); fi
+  for h in ${HOME_FORMS[@]+"${HOME_FORMS[@]}"}; do
+    case $1 in "$h" | "$h"/*)
+      printf '~%s\n' "${1#"$h"}"
+      return 0
+      ;;
+    esac
+    case $p in "$h" | "$h"/*)
+      printf '~%s\n' "${p#"$h"}"
+      return 0
+      ;;
+    esac
+  done
+  printf '%s\n' "$1"
 }
+
+show_dir() { tilde "$(shown_path "$1")"; } # physical account folder -> ~/.claude-e
 
 # Account argument -> folder path (which may not exist yet).
 resolve_account() {
@@ -451,7 +564,7 @@ cmd_accounts() {
     for f in "$acc"/projects/*/*.jsonl; do
       if is_transcript "$f"; then n=$((n + 1)); fi
     done
-    printf '%-16s %-28s %6s  %s\n' "$(display_name "$acc")" "$(tilde "$acc")" "$n" "$(open_cmd "$acc")"
+    printf '%-16s %-28s %6s  %s\n' "$(display_name "$acc")" "$(show_dir "$acc")" "$n" "$(open_cmd "$acc")"
   done
 }
 
@@ -604,23 +717,50 @@ copy_conversation() {
   fi
 }
 
+# repo_roots CWD: the main repository root of a session's folder CWD (as recorded in the
+# transcript), one form per line. Claude Code names a project folder after the path it
+# recorded, which can differ from git's (symlinks resolved: /private/var/... on macOS, long
+# names instead of RUNNER~1 on Windows). So the recorded form comes first, derived by
+# swapping the head where git's form of CWD differs from the recorded one; git's form and
+# the physical one follow (the caller drops duplicates).
+repo_roots() {
+  local rec dir out top="" prefix="" common="" gcwd root mapped="" phys
+  rec=$(clean_path "$(native_path "$1")")
+  dir=$(posix_path "$1")
+  [[ -d $dir ]] || return 0
+  out=$(
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+    git -C "$dir" rev-parse --show-toplevel --show-prefix --git-common-dir 2>/dev/null
+  ) || return 0
+  {
+    IFS= read -r top
+    IFS= read -r prefix
+    IFS= read -r common
+  } <<<"$out" || true
+  [[ -n $top && -n $common ]] || return 0
+  top=$(native_path "$top")
+  common=$(native_path "$common")
+  gcwd=$(clean_path "$top/$prefix") # git's form of CWD
+  case $common in /* | [A-Za-z]:*) ;; *) common="$gcwd/$common" ;; esac # relative to CWD
+  common=$(clean_path "$common")
+  [[ ${common##*/} == .git ]] || return 0 # a bare or separate git dir: no root folder
+  root=${common%/.git}
+  if mapped=$(rebase_path "$gcwd" "$rec" "$root"); then printf '%s\n' "$mapped"; fi
+  printf '%s\n' "$root"
+  if phys=$(abs_dir "$(posix_path "$root")"); then native_path "$phys"; fi
+}
+
 copy_memory() {
-  local cwd common root m
+  local cwd root name m
   local -a mems=("${SRCP##*/}")
   # Sessions in a git worktree or subfolder also use the memory of the repository root.
   cwd=$(session_cwd "$SRC_FILE")
   if [[ -n $cwd ]] && command -v git >/dev/null 2>&1; then
-    cwd=$(posix_path "$cwd")
-    if [[ -d $cwd ]]; then
-      common=$(git -C "$cwd" rev-parse --git-common-dir 2>/dev/null) || common=""
-      if [[ -n $common ]]; then
-        case $common in /* | [A-Za-z]:*) ;; *) common="$cwd/$common" ;; esac
-        if common=$(abs_dir "$(posix_path "$common")") && [[ ${common##*/} == .git ]]; then
-          root=$(project_dirname "$(native_path "${common%/.git}")")
-          if [[ $root != "${mems[0]}" ]]; then mems+=("$root"); fi
-        fi
-      fi
-    fi
+    while IFS= read -r root; do
+      [[ -n $root ]] || continue
+      name=$(project_dirname "$root")
+      contains "$name" "${mems[@]}" || mems+=("$name")
+    done < <(repo_roots "$cwd")
   fi
   for m in "${mems[@]}"; do
     [[ -d $SRC/projects/$m/memory ]] || continue
@@ -702,7 +842,7 @@ copy_prompt_history() {
 }
 
 cmd_move() {
-  local query=$1 dest_arg=$2 src_arg=${3:-} src_req="" new_account=0 f i acc c
+  local query=$1 dest_arg=$2 src_arg=${3:-} src_req="" new_account=0 f i acc c dest_shown parent
   local -a m_acc=() m_file=() ids=() older=()
 
   # ---- the conversation ID
@@ -721,22 +861,27 @@ cmd_move() {
   if [[ -e $DEST && ! -d $DEST ]]; then
     die "$(tilde "$DEST") exists and is not a folder"
   elif [[ -d $DEST ]]; then
+    dest_shown=$(logical_dir "$DEST") || dest_shown=$DEST
     DEST=$(abs_dir "$DEST")
+    remember_shown "$DEST" "$dest_shown" replace
     if is_empty_dir "$DEST"; then
       new_account=1
     elif ! is_claude_dir "$DEST"; then
-      die "$(tilde "$DEST") exists but is not a Claude Code account folder; refusing to write into it"
+      die "$(show_dir "$DEST") exists but is not a Claude Code account folder; refusing to write into it"
     fi
   else
-    [[ -d $(dirname -- "$DEST") ]] || die "parent folder of $DEST does not exist"
+    parent=$(logical_dir "$(dirname -- "$DEST")") || die "parent folder of $DEST does not exist"
+    dest_shown="${parent%/}/${DEST##*/}"
     new_account=1
   fi
 
   # ---- an explicitly requested source account
   if [[ -n $src_arg ]]; then
     src_req=$(resolve_account "$src_arg")
-    src_req=$(abs_dir "$src_req") || die "source account not found: $src_arg"
-    is_account "$src_req" || die "$(tilde "$src_req") is not a Claude Code account folder"
+    f=$src_req
+    src_req=$(abs_dir "$f") || die "source account not found: $src_arg"
+    remember_dir "$f" "$src_req" replace
+    is_account "$src_req" || die "$(show_dir "$src_req") is not a Claude Code account folder"
     [[ $src_req != "$DEST" ]] || usage_error "source and destination are the same account"
   fi
 
@@ -807,27 +952,30 @@ cmd_move() {
   # ---- create the destination account if needed
   if ((new_account)); then
     if [[ ! -d $DEST ]]; then
-      echo "Account '$dest_arg' does not exist yet (no folder at $(tilde "$DEST"))."
+      echo "Account '$dest_arg' does not exist yet (no folder at $(tilde "$dest_shown"))."
       if ((${#ACCOUNTS[@]})); then
         echo "Existing accounts:"
-        for acc in "${ACCOUNTS[@]}"; do printf '  %-16s %s\n' "$(display_name "$acc")" "$(tilde "$acc")"; done
+        for acc in "${ACCOUNTS[@]}"; do printf '  %-16s %s\n' "$(display_name "$acc")" "$(show_dir "$acc")"; done
       fi
       echo
     fi
     if ((ASSUME_YES)); then
       :
     elif [[ -t 0 ]]; then
-      confirm "Create $(tilde "$DEST") as a new account and copy the conversation there?" ||
+      confirm "Create $(tilde "$dest_shown") as a new account and copy the conversation there?" ||
         {
           echo "Nothing changed."
           exit 1
         }
     else
-      die "account $(tilde "$DEST") does not exist; re-run with --yes to create it"
+      die "account $(tilde "$dest_shown") does not exist; re-run with --yes to create it"
     fi
     mkdir -p -- "$DEST/projects"
-    chmod 700 -- "$DEST"
-    DEST=$(abs_dir "$DEST")
+    DEST=$(abs_dir "$DEST") || die "could not create $(tilde "$dest_shown")"
+    remember_shown "$DEST" "$dest_shown" replace
+    # No "--" here: BSD / macOS chmod stops reading options at the mode, so a "--" after it
+    # is taken as a file name. DEST is absolute, so it cannot be mistaken for an option.
+    chmod 700 "$DEST"
     DSTP="$DEST/projects/${SRCP##*/}"
   fi
 
@@ -865,8 +1013,9 @@ cmd_move() {
   if ((new_account)); then
     echo
     echo "This is a new account: the first time you open it, log in with /login."
-    local short=${DEST#"$HOME"/.}
-    if ! alias_of_dir "$DEST" >/dev/null && [[ $DEST == "$HOME"/.* && $short != */* ]]; then
+    dest_shown=$(shown_path "$DEST")
+    local short=${dest_shown#"$HOME"/.}
+    if ! alias_of_dir "$DEST" >/dev/null && [[ $dest_shown == "$HOME"/.* && $short != */* ]]; then
       echo "Tip: add a shortcut to your shell rc file (~/.bashrc, ~/.zshrc...):"
       echo "  alias $short='CLAUDE_CONFIG_DIR=\"\$HOME/.$short\" claude'"
     fi
@@ -908,7 +1057,15 @@ main() {
   done
 
   [[ -n ${HOME:-} && -d $HOME ]] || die "HOME is not set to a folder"
-  HOME=$(abs_dir "$HOME") # physical, to match the physical account paths
+  HOME_PHYS=$(abs_dir "$HOME") || die "HOME is not set to a folder"
+  HOME=$(logical_dir "$HOME") || HOME=$HOME_PHYS
+  HOME_FORMS=("$HOME")
+  if [[ $HOME_PHYS != "$HOME" ]]; then HOME_FORMS+=("$HOME_PHYS"); fi
+  if ((IS_WINDOWS)); then
+    HOME_FORMS+=("$(native_path "$HOME")")
+    if [[ $HOME_PHYS != "$HOME" ]]; then HOME_FORMS+=("$(native_path "$HOME_PHYS")"); fi
+  fi
+  DEFAULT_ACCOUNT=$(abs_dir "$HOME/.claude") || DEFAULT_ACCOUNT="$HOME_PHYS/.claude"
   BACKUP_ROOT="${MOVE_CLAUDE_BACKUP_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ferryhand/move-claude/backups}"
   WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/move-claude.XXXXXX") || die "could not create a temporary folder"
   load_aliases
